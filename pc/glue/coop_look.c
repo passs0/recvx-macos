@@ -59,7 +59,8 @@ static void setup_hair(O_WRK* objs, BH_PWORK* who, int chr)
 /* Mesh of part file `chr + costume*4` with the motions of part file `mfile` (the sender's own
    character: its motion numbers index that set). A different mesh is loaded over the first
    file's model, its motions into a sink (docs/ACTORS.md "Option A"). chr 4..:
-   catalogue model chr - 4 (pc/src/host/actors.h), drawn over part file `mfile`'s model. */
+   catalogue model chr - 4 (pc/src/host/actors.h; from 4 + ACTOR_MODELS an import we have, partner_chr), drawn over part
+   file `mfile`'s model. */
 static int load_player(int chr, int costume, int mfile)
 {
     int i, ok = 1, mesh = chr >= 4 ? mfile : chr + costume * 4;
@@ -542,6 +543,11 @@ void lighter_light(int on)
     }
 }
 
+/* the partner's model as load_player takes it: Pose.chr, or (protocol 64) its imported look when we have that import too:
+   after the catalogue (chr 4 + ACTOR_MODELS + k: actor index ACTOR_MODELS + k), drawn over its own part file as a
+   catalogue model is. One we lack: as played (Pose.chr, the character it plays) */
+static int partner_chr(void) { int k = coop_partner_look(); return k >= 0 ? 4 + ACTOR_MODELS + k : rx.chr; }
+
 /* The partner's poses by its frame (receive) and the one its stand-in shows: that of the playout's frame P, as its
    enemies are shown (docs/COOP.md "The partner's playout"); rx stays the newest (its room, what it is busy with, its look,
    its sounds). Before, the newest pose was applied as it came: at a lost or late datagram the stand-in held for a frame
@@ -637,10 +643,10 @@ void coop_control_remote(void)
               (rx.flags & (PF_IN_GAME | PF_VISIBLE)) != (PF_IN_GAME | PF_VISIBLE) ? rx.busy : rx.busy == BUSY_TRADE ? BUSY_TRADE : 0;   /* trading: drawn live, no target */
     if ((rx.flags & (PF_IN_GAME | PF_VISIBLE)) != (PF_IN_GAME | PF_VISIBLE) && (!p2_busy || p2_seen_room != coop_room_key() || p2_chr < 0)) return;
     if (rx.chr < 0 || rx.chr > 3 + ACTOR_MODELS || rx.costume < 0 || rx.costume > 3 || rx.mfile < 0 || rx.mfile > 15) return;
-    if (rx.chr != p2_chr || rx.costume != p2_costume || rx.mfile != p2_mfile) {
-        int key = (rx.chr * 4 + rx.costume) * 16 + rx.mfile;
+    if ((i = partner_chr()) != p2_chr || rx.costume != p2_costume || rx.mfile != p2_mfile) {
+        int key = (i * 4 + rx.costume) * 16 + rx.mfile;
         if (p2_fail == key) return;
-        if (!load_player(rx.chr, rx.costume, rx.mfile)) { p2_fail = key; return; }
+        if (!load_player(i, rx.costume, rx.mfile)) { p2_fail = key; return; }
         p2_fail = -1;
     }
     if ((!p2_busy || p2_busy == BUSY_TRADE) && sh.wpnr_no != p2_wpn) {
@@ -786,10 +792,11 @@ int snd_xbank_load(int key);
 static int voice_of(int chr, int played) { int v = appear_voice(chr); return v < 0 ? played : v; }
 int pc_player_voice(int se)
 {
-    int own = sys->ply_id, v;
+    int own = sys->ply_id, v, i;
     if (swap_plp && plp == &ply2) return -1;
     if (partner_voice)
-        v = voice_of(rx.chr >= 4 ? COOP_CHR_ACTOR + rx.chr - 4 : rx.chr + 1, rx.mfile & 3);   /* (pose chr 0..3: the player files) */
+        v = voice_of((i = partner_chr()) >= 4 ? COOP_CHR_ACTOR + i - 4 : i + 1, rx.mfile & 3);   /* (pose chr 0..3: the player files;
+            an import: COOP_CHR_IMPORT + k) */
     else {
         v = !g_appear_cutscene && actor_double_acting() ? own : voice_of(my_chr(), own);   /* "Swapped model in cutscenes" off: the double's own */
         tx.voice = (unsigned char)se;
@@ -880,4 +887,76 @@ void eopts_send(void)
     queue_event(&e);
     eopts_sent = g_enemy_opts;
     eopts_sid = peer_sid;
+}
+
+/* ---------------------------------------------------------------- the co-op hub's ghosts (hub_ghost.c, docs/HUB.md 5.4)
+   Co-op is off in the hub, so the partner's work and buffers serve as the ghosts' one shared skeleton: Claire's model and
+   motion set, loaded once as a partner playing Claire is (load_player), then posed and drawn for each ghost in turn. Her
+   hands are the weapon file's pieces (the body's hand nodes have no mesh): the unarmed ones (weapon 0: file 20), as a
+   partner's with no weapon; without them every Claire ghost had bare wrists. */
+BH_PWORK* coop_ghost_source(void)
+{
+    if (coop_on) return NULL;
+    if (p2_chr != 0 || p2_costume != 0 || p2_mfile != 0 || !ply2.mlwP) {   /* (also after a texture release: forget()) */
+        if (p2_fail == 0) return NULL;
+        if (!load_player(0, 0, 0)) { p2_fail = 0; return NULL; }
+        p2_fail = -1;
+        load_weapon(0);   /* (on failure: no hands, as before) */
+    }
+    return &ply2;
+}
+
+void coop_ghost_release(void)
+{
+    if (coop_on) return;
+    if (p2_chr >= 0) release_textures();
+    forget();
+    p2_fail = -1;
+}
+
+/* the frames of Claire's motion m (0: none such; motions 100+ are a weapon file's: the unarmed one's came with her hands,
+   but a ghost's 100+ is its own weapon's, so not shown) */
+int coop_ghost_motion_len(int m)
+{
+    if (coop_on || !ply2.mlwP || !ply2.mnwPb || m < 0 || m >= 100 || m >= MAX_MTN) return 0;
+    return ply2.mnwPb[m].datP && ply2.mnwPb[m].md2P ? (int)ply2.mnwPb[m].frm_num : 0;
+}
+
+/* the skeleton in one ghost's pose: at x y z (the game's), turned ay, Claire's motion mtn at frame (no blend from the ghost
+   posed before: hokan_count 0); then bhCalcModel's node matrices are the ghost's */
+void coop_ghost_pose(float x, float y, float z, int ay, int mtn, float frame)
+{
+    ply2.px = x; ply2.py = y; ply2.pz = z;
+    ply2.ax = 0; ply2.ay = ay & 0xFFFF; ply2.az = 0;
+    ply2.mnwP = ply2.mnwPb;
+    ply2.mtn_no = (unsigned)mtn;
+    ply2.frm_no = (int)(frame * 65536.0f);
+    ply2.mtn_md = 0;
+    ply2.hokan_count = 0;
+    ply2.draw_tp = plp ? plp->draw_tp : ply2.draw_tp;
+    bhSetMotion(&ply2, 0, 0, ply2.mtn_tp);
+    bhCalcModel(&ply2);
+}
+
+/* Claire herself in the pose just set: her unarmed hands, and her ponytail as hub_ghost.c hair posed and swung it */
+void coop_ghost_put(void)
+{
+    O_WRK* op = &p2obj[2];
+    bhPutModel(&ply2);
+    for (int i = 0; i < 2; i++) {
+        O_WRK* w = &p2wpn[i];
+        if (!(w->flg & 0x1) || !w->mlwP || w->mlwP == &no_model || !w->mlwP->objP || (w->mdflg & 0x1)) continue;
+        bhCalcModel((BH_PWORK*)w);   /* (at this ghost's hands) */
+        bhPutModel((BH_PWORK*)w);
+    }
+    if ((op->flg & 0x1) && op->mlwP && op->mlwP->objP && !(op->mdflg & 0x1)) bhPutModel((BH_PWORK*)op);
+}
+
+/* the shared Claire's hand pieces' triangles (hub_ghost.c's budget) */
+int coop_ghost_hands_tris(void)
+{
+    int t = 0;
+    for (int i = 0; i < 2; i++)
+        if (p2wpn[i].mlwP && p2wpn[i].mlwP != &no_model && p2wpn[i].mlwP->objP) t += actor_model_tris(p2wpn[i].mlwP);
+    return t;
 }

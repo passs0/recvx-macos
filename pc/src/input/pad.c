@@ -8,6 +8,7 @@
 #include "../host/bindings.h"
 #include "../host/cheat.h"
 #include "../host/touch.h"
+#include "../host/recommend.h"
 #include <SDL3/SDL.h>
 #include <string.h>
 #include <stdlib.h>
@@ -123,6 +124,8 @@ static float move_x, move_y;
 static int move_analog, move_dpad, quickturn_on, free_aim_on;
 int pad_move_dir(float* x, float* y, int* dpad) { *x = move_x; *y = move_y; *dpad = move_dpad; return move_analog; }
 int pad_quickturn_held(void) { return quickturn_on; }
+volatile uint8_t pad_rstick[2] = { 128, 128 };   /* the right stick as the last report had it (the game reads only the left: the
+                                                    spoiler log's door map zooms with it) */
 int pad_free_aim(void) { return free_aim_on; }
 int reload_combo_ok(void);   /* reload_glue.c: our player in normal play */
 int wpn_hold_ok(void);       /* weapon_glue.c: the shortcut wheel may come up */
@@ -172,19 +175,8 @@ static void build_report(unsigned char* r)
         int mouse = tps_mouse_buttons(), qt;
         /* keyboard and gamepad through the bindings (bindings.c; by default arrows = d-pad,
            Enter = Start, Backspace = Select, Z/X/A/S = Cross/Circle/Square/Triangle, Q/W = L1/R1,
-           1/2 = L2/R2, the gamepad as a DS2); the keyboard is none while the co-op lobby has a
-           text field open (it types there) */
-        static const bool none[SDL_SCANCODE_COUNT];
-#ifdef __ANDROID__
-        {   /* ... and after it closed, until its keys are up (the keyboard's Enter that closed it would press Start: the row opens again) */
-            static int typed;
-            if (g_lobby_io.text_on) typed = 1;
-            else if (typed) { typed = 0; for (int i = 0; i < SDL_SCANCODE_COUNT && !typed; i++) typed = k[i]; }
-            if (typed) k = none;
-        }
-#else
-        if (g_lobby_io.text_on) k = none;
-#endif
+           1/2 = L2/R2, the gamepad as a DS2); the keyboard is none while a text field has it, and
+           after it closed until its keys are up (bindings.c kb_typed) */
         for (int i = 0; i < 16; i++)
             if (bind_held(i, BIND_KB, k, mouse)) kb |= 1u << i;
             else if (gamepad && bind_held(i, BIND_PAD, k, 0)) b |= 1u << i;
@@ -220,6 +212,11 @@ static void build_report(unsigned char* r)
     set_move_dir(b, kb, slx, sly);
     quickturn_on = qbits != 0;
     b |= qbits;
+    if (g_bench_hold) {   /* the in-game benchmark runs (bench_glue.c): a button cancels it, the game gets none of them */
+        g_bench_buttons = (int)b;
+        b = 0;
+        lx = ly = rx = ry = 128;
+    }
     report_bits = b;
     {   /* RECVX_PAD_TRACE=1: log the DS2 buttons and the left stick when they change */
         static int trace = -1; static uint32_t last;
@@ -234,6 +231,7 @@ static void build_report(unsigned char* r)
     r[2] = (uint8_t)~(b & 0xFF);
     r[3] = (uint8_t)~(b >> 8);
     r[4] = rx; r[5] = ry; r[6] = lx; r[7] = ly;
+    pad_rstick[0] = rx; pad_rstick[1] = ry;
     /* pressure: right, left, up, down, triangle, circle, cross, square, L1, R1, L2, R2 */
     {
         static const uint32_t order[12] = { PAD_RIGHT, PAD_LEFT, PAD_UP, PAD_DOWN, PAD_TRIANGLE, PAD_CIRCLE,

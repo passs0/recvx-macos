@@ -18,6 +18,7 @@
 #include "biorand.h"
 #include "enemies.h"
 #include "../import/import.h"
+#include "../import/chd.h"
 #include "lang.h"
 #include "cast.h"
 #include "touch.h"
@@ -25,6 +26,7 @@ extern char g_lang_us_iso[1024];   /* import/lang.c */
 #include "../net/update.h"
 #include "../net/biorand_dl.h"
 #include "../movie/movie.h"
+#include "hub.h"
 void render_loop(void);
 #include <SDL3/SDL.h>
 #ifdef __ANDROID__
@@ -99,6 +101,7 @@ void pc_flashlight_config(int* brightness, int* range, int* beam) { *brightness 
 int pc_weapon_shortcuts_on(void) { return g_config.weapon_shortcuts; }
 int pc_head_blowoff_on(void) { return g_config.head_blowoff; }
 int pc_auto_stairs_on(void) { return g_config.auto_stairs; }
+int pc_item_glint(void) { return g_config.item_glint; }   /* "Item Glint" (pc/glue/itemmdl_glue.c itemmdl_glint) */
 int pc_cfg_no_ink_ribbon(void) { return g_config.no_ink_ribbon; }   /* in co-op the host's counts (coop_glue.c pc_no_ink_ribbon) */
 int pc_cfg_extra_objects(void) { return g_config.extra_objects; }   /* ... (coop_glue.c pc_extra_objects) */
 int pc_cfg_break_free(void) { return g_config.break_free; }         /* ... (coop_glue.c coop_shove_rule) */
@@ -126,6 +129,8 @@ float pc_fog_scale(void)
 int pc_skip_intro_press_start(void)
 {
     static int done;
+    if (hub_title_waiting()) return 1;   /* the co-op hub's game (or a game from it) starts: no PRESS START, no demo (hub.h) */
+    { extern int bench_title_waiting(void); if (bench_title_waiting()) return 1; }   /* the benchmark's start or its result (bench_glue.c) */
     if (!g_config.skip_intro || done) return 0;
     done = 1;
     return 1;
@@ -157,7 +162,7 @@ float pc_overlay_x(float x)
 }
 
 HostConfig g_config = { .rifle_stack = 1, .window_w = 1280, .window_h = 960, .borderless_extra = 1,.vsync = 1, .log_level = 1, .music_volume = 100, .sfx_volume = 100, .rumble = 100, .interpolate = 1, .menu_smooth = 1, .frame_blend = 0, .aspect = 2, .show_fps = 1, .show_ping = 1,
-                       .screen_filter = 1, .cinema_bars = 1, .screen_effects = 1, .native_3d = 1, .model_cull = 1, .native_tex = 1, .hd_textures = 1, .hd_textures_ui = 1, .quick_knife = 1, .weapon_shortcuts = 1, .head_blowoff = 1, .break_free = 0, .item_models = 1,
+                       .screen_filter = 1, .cinema_bars = 1, .screen_effects = 1, .native_3d = 1, .model_cull = 1, .native_tex = 1, .hd_textures = 1, .hd_textures_ui = 1, .quick_knife = 1, .weapon_shortcuts = 1, .head_blowoff = 1, .break_free = 0, .item_models = 1, .item_glint = 1,
                        .skip_doors = 1, .fast_loading = 1, .auto_stairs = 1, .skip_intro = 1, .battle_unlocked = 1, .difficulty_select = 1, .contrast = 100, .gamma = 10, .fog_intensity = 100, .update_check = 1,
                        .fog_glow = 1, .fog_beam = 1, .light_falloff = 1, .lighting = 1, .flashlight = 1, .flash_shadow = 1, .mat_shine = 1, .aniso = 4, .dithering = 1,
                        .metalfx = 1, .hdr_paper_white = 200, .hdr_highlights = 50,
@@ -320,9 +325,11 @@ static void usage(void)
 {
     fprintf(stderr,
         "recvx-enhanced-port " RECVX_VERSION "\n"
-        "usage: recvx [options] <game disc image (.iso)>\n"
+        "usage: recvx [options] <game disc image (.iso or .chd)>\n"
+        "  --game <image>     the game disc image (the same as giving it alone; also --game=<image>)\n"
         "  --save-dir <dir>   settings and memory card directory (default: ./save if it exists,\n"
-        "                     else save/ next to the program, which also holds mods/ and logs)\n"
+        "                     else save/ next to the program, which also holds mods/ and logs;\n"
+        "                     RECOMPLAUNCHER_DATA set: save/, mods/ and the logs in that folder)\n"
         "  --size WxH         window size (default 1280x960)\n"
         "  --fullscreen       start in fullscreen (borderless, or exclusive if chosen in the settings)\n"
         "  --borderless / --exclusive / --windowed   start in that display mode\n"
@@ -337,6 +344,7 @@ static void usage(void)
         "  --coop-host PORT   online co-op: wait for a partner on this UDP port (F3: co-op window)\n"
         "  --coop-join HOST:PORT#CODE | ROOM  online co-op: join a host, or a room through the co-op server\n"
         "  --coop-server ADDR   co-op server (host or host:port, UDP 7141)  --coop-conn auto|direct|server  --coop-pw PASSWORD\n"
+        "  --hub [HOST:PORT]  enter the co-op hub at the title (default: the co-op server's hub, UDP 48400)\n"
         "  --dev              developer tools (the object placer in the F2 window)\n"
         "  --legacy-menu      the previous menus for this run (OPTION, ENHANCED SETTINGS, the old lobby; docs/MENUS.md)\n"
         "  --new-menu         the new menus for this run (the default) even with Menu Style Legacy\n"
@@ -387,8 +395,23 @@ static void home_dir(void)
     }
     return;
 #endif
-    const char* base;
-    if (save_given || SDL_GetPathInfo("save", NULL)) return;
+    const char* base, *data = SDL_getenv("RECOMPLAUNCHER_DATA");
+    if (save_given) return;
+    /* started by RecompLauncher: its data folder holds everything the game writes (save/, mods/, the logs; nothing
+       beside the program, which its updates replace; docs/USER_GUIDE.md "RecompLauncher") */
+    if (data && *data) {
+        SDL_CreateDirectory(data);
+        if (pc_chdir(data)) {
+            /* the variable's later readers (biorand_dl.c set_base) get the folder by its full path: a relative one
+               would now resolve a second time from inside it (data/recvx/data/recvx/...) */
+            char* cwd = SDL_GetCurrentDirectory();
+            if (cwd) { SDL_setenv_unsafe("RECOMPLAUNCHER_DATA", cwd, 1); SDL_free(cwd); }
+            return;
+        }
+        fprintf(stderr, "cannot use RECOMPLAUNCHER_DATA %s: the program's folder instead\n", data);
+        SDL_unsetenv_unsafe("RECOMPLAUNCHER_DATA");   /* BioRand's tool there too (biorand_dl.c set_base) */
+    }
+    if (SDL_GetPathInfo("save", NULL)) return;
     if (!(base = SDL_GetBasePath())) return;
 #ifdef __APPLE__
     if (SDL_strstr(base, ".app/Contents/MacOS/")) {
@@ -410,6 +433,8 @@ static void parse_args(int argc, char** argv)
     SDL_strlcpy(g_config.save_dir, save_default, sizeof(g_config.save_dir));
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--save-dir") && i + 1 < argc) { SDL_strlcpy(g_config.save_dir, argv[++i], sizeof(g_config.save_dir)); save_given = 1; }
+        else if (!strcmp(argv[i], "--game") && i + 1 < argc) iso_from(argv[++i]);   /* (the image, as launchers pass it) */
+        else if (!strncmp(argv[i], "--game=", 7)) iso_from(argv[i] + 7);
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) sscanf(argv[++i], "%dx%d", &g_config.window_w, &g_config.window_h);
         else if (!strcmp(argv[i], "--fullscreen")) g_config.fullscreen = 1;   /* the kind of recvx.ini (borderless by default) */
         else if (!strcmp(argv[i], "--borderless")) { g_config.fullscreen = 1; g_config.fullscreen_exclusive = 0; }
@@ -434,6 +459,11 @@ static void parse_args(int argc, char** argv)
         else if (!strcmp(argv[i], "--coop-join") && i + 1 < argc) { SDL_strlcpy(g_coop.join, argv[++i], sizeof(g_coop.join)); g_coop.request = COOP_REQ_JOIN; }
         else if (!strcmp(argv[i], "--coop-server") && i + 1 < argc) coop_server_set(&g_coop, argv[++i]);   /* (EU, US, none or Custom: as the setting) */
         else if (!strcmp(argv[i], "--coop-pw") && i + 1 < argc) SDL_strlcpy(g_coop.password, argv[++i], sizeof(g_coop.password));
+        else if (!strcmp(argv[i], "--hub")) {   /* (docs/HUB.md 5.1) the next argument its server when it is a host:port, not a disc image */
+            int addr = i + 1 < argc && strchr(argv[i + 1], ':') && !strpbrk(argv[i + 1], "/\\ ");
+            hub_request(addr ? argv[++i] : "");
+        }
+        else if (!strncmp(argv[i], "--hub=", 6)) hub_request(argv[i] + 6);
         else if (!strcmp(argv[i], "--coop-conn") && i + 1 < argc) { i++; g_coop.conn = !strcmp(argv[i], "direct") ? COOP_CONN_DIRECT : !strcmp(argv[i], "server") ? COOP_CONN_SERVER : COOP_CONN_AUTO; }
         else if (!strncmp(argv[i], "--log", 5) && (argv[i][5] == 0 || argv[i][5] == '='))
             SDL_strlcpy(log_path, argv[i][5] ? argv[i] + 6 : "recvx.log", sizeof(log_path));
@@ -445,6 +475,7 @@ static void parse_args(int argc, char** argv)
         else if (argv[i][0] != '-') iso_from(argv[i]);
         else { usage(); exit(1); }
     }
+    if (SDL_getenv("RECVX_TPS")) { g_tps.on = SDL_atoi(SDL_getenv("RECVX_TPS")) != 0; g_tps.fp = 0; }   /* test aid: as --third-person (Android: recvx_env) */
 }
 
 /* First start (or the remembered image is gone): ask for the disc image, remember it in recvx.ini. */
@@ -458,11 +489,12 @@ static void SDLCALL iso_picked(void* done, const char* const* files, int filter)
 
 static void pick_iso(void)
 {
-    static const SDL_DialogFileFilter filters[] = { { "PS2 disc image (*.iso)", "iso" }, { "All files", "*" } };
+    static const SDL_DialogFileFilter filters[] = { { "PS2 disc image (*.iso, *.chd)", "iso;chd" }, { "All files", "*" } };
     static SDL_AtomicInt done;
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetAtomicInt(&done, 0);   /* (Android asks again after a wrong image) */
     g_config.iso_path[0] = 0;
+    g_chd_iso.active = 0;   /* (the one chosen now is played as it is) */
     SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, (void*)filters);
     SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, SDL_arraysize(filters));
     SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, "Select the Resident Evil Code: Veronica X disc image (SLUS-20184)");
@@ -557,6 +589,8 @@ int main(int argc, char** argv)
     if (log_path[0]) { extern void log_start(const char*); log_start(log_path); }
     host_log("recvx-enhanced-port " RECVX_VERSION "\n");
     ps2_memory_report();   /* a moved scratchpad: where, and what holds its address */
+    /* test aid RECVX_PROFILE_CSV=file: as --profile=file (the Android app has no command line: its intent's recvx_env) */
+    if (!profile_path[0] && SDL_getenv("RECVX_PROFILE_CSV")) SDL_strlcpy(profile_path, SDL_getenv("RECVX_PROFILE_CSV"), sizeof(profile_path));
     if (profile_path[0]) { extern void prof_open_csv(const char*); prof_open_csv(profile_path); }
 #ifndef _WIN32
 #ifndef __ANDROID__
@@ -579,6 +613,16 @@ int main(int argc, char** argv)
         }
     }
 #endif
+    {   /* a CHD converted to an ISO before (import/chd.h, glue/chd_menu.c): the ISO played while both are as they were;
+           recvx.ini's iso keeps naming the CHD */
+        const char* iso = chd_iso_mapped(g_config.iso_path);
+        chd_iso_sweep();   /* (a conversion killed in an earlier run: its multi-GB .part) */
+        if (iso) {
+            host_log("disc: %s was converted: playing %s\n", g_config.iso_path, iso);
+            SDL_strlcpy(g_config.iso_path, iso, sizeof(g_config.iso_path));
+            g_chd_iso.active = 1;
+        }
+    }
 #ifdef __ANDROID__
     g_config.fullscreen = 1, g_config.fullscreen_exclusive = 0;   /* the whole screen, immersive (SDL) */
 #endif
@@ -628,7 +672,7 @@ int main(int argc, char** argv)
     if (!disc_ok()) {
         int first = !g_config.iso_path[0];
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "CVX Enhanced Port", first ?
-            "Choose your own disc image of Resident Evil Code: Veronica X (NTSC-U, SLUS-20184, a .iso file) in the next screen." :
+            "Choose your own disc image of Resident Evil Code: Veronica X (NTSC-U, SLUS-20184, a .iso or .chd file) in the next screen." :
             "The disc image chosen before cannot be read. Choose it again in the next screen.", NULL);
         for (;;) {
             pick_iso();
@@ -678,6 +722,7 @@ int main(int argc, char** argv)
     if (!g_gl) host_fatal("Cannot start graphics: %s", SDL_GetError());
     SDL_GL_SetSwapInterval(g_config.vsync ? 1 : 0);
     gs_renderer_init();
+    { extern void recommend_first_start(void); recommend_first_start(); }   /* a fresh install: recommended graphics settings (recommend.h) */
     overlay_init(g_window, g_gl);
     audio_init();
 

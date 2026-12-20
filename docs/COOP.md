@@ -37,7 +37,7 @@ Ways to start a session:
 ## Lobby
 
 MULTIPLAYER opens the new screens described in the next section; with Menu Style Legacy (or `--legacy-menu`), the lobby
-below, unchanged. Both use the same session, rules and wire (protocol 63; 61: the host's Enemy Models, `EV_EMODEL`, [ENEMIES.md](ENEMIES.md) "Enemy models"): a host on one can be joined from the other.
+below, unchanged. Both use the same session, rules and wire (protocol 64; 61: the host's Enemy Models, `EV_EMODEL`, [ENEMIES.md](ENEMIES.md) "Enemy models"): a host on one can be joined from the other.
 
 ### The new MULTIPLAYER screens
 
@@ -302,6 +302,38 @@ encrypted. Ask the host to update the game."
 * The server frees a vanished joiner's place after `member_timeout` (default 10 s); see also
   "Rejoin after a crash".
 * Game and server must speak the same server protocol (3); the game protocol (31) is end to end.
+
+## Through the co-op hub
+
+The co-op hub ([HUB.md](HUB.md); `recvx-hub`, UDP 48400 on the co-op server's host) only **brokers** a session; the session
+itself is the one above, through the co-op server, protocol unchanged. A join request (to a Public game) or an invite is
+accepted on the other side's screen, then the hosting game seals its room code and password for the guest's game alone
+(X25519 between the two games' handoff keys, bound to both player IDs and the proposal: the hub passes the 120 bytes
+on and cannot read or change them) and the guest joins with them as with a typed code. Neither game learns the other's
+address before that: the hub has no address field, and the co-op server's introduction comes only after the join.
+
+* **Listing**: a host's lobby with Listing Public (needs a co-op server room, no room password) is listed in the hub's
+  PUBLIC GAMES while it has a free place, in the lobby and during the game ("In game"); a full game is unlisted until a
+  place is free again; Private, a password, CLOSE LOBBY and the session's end unlist it. Only builds of the same co-op and
+  server protocol see it. For this the game keeps a hub session (no presence in a hall) while it hosts a Public game.
+* **Requests while hosting**: the lobby's REQUESTS row above START GAME (ACCEPT / DECLINE / MUTE), in a game a note with
+  PAUSE > CO-OP > REQUESTS. Invites to a player who already hosts are declined by its game.
+* **Re-handoff**: when the co-op server loses the host's room before the guest joined, the host's game opens a new one
+  (above) and hands the new code over for the same proposal; the guest joins the newest (a join that failed on the old
+  one goes back to the hub, which takes the new code there).
+* **One socket**: the hub's datagrams arrive on the co-op socket while a session runs; its receive loop hands them to the
+  hub client (`coop_glue.c receive` -> `hubc_input`), which reads the socket itself otherwise. The co-op port the host
+  binds is a NAT rebinding of the hub session for the hub.
+* **Back into the hub**: a lobby or game that came from the hub (CLOSE LOBBY, LEAVE, a failed join, the game's end,
+  RETURN TO LOBBY) returns to the hub instead of the title menu, once the co-op session is off.
+* Checks: `pc/tools/hub_check.sh` (ctest `hub_check`, label disc), [HUB.md](HUB.md) 5.15.
+* **Privacy** (as for the player in [USER_GUIDE.md](USER_GUIDE.md)): no hub message has an address field, so nobody in
+  the hub learns another player's address; after an acceptance the two games meet through the co-op server exactly as
+  with a typed code, and from then on the partner sees the address as in any co-op session (Hide IP Addresses as
+  before). Mute (local, silent decline), hide (local, not drawn) and the operators' global ban / hide by player ID:
+  [HUB.md](HUB.md) 3.10.
+* **Which hub is real**: the official hubs' static keys are pinned per key index (`hub_pin_ok`, [HUB.md](HUB.md) 3.3);
+  the server manager makes, rotates, exports and backs up the keys ([SERVER.md](SERVER.md#the-co-op-hub-on-the-official-hosts)).
 
 ## In the game
 
@@ -1760,7 +1792,11 @@ floor or trigger, "Yes" chosen, an item used) hold only where the player did it.
   flags, weapons, health) as changed 64-byte chunks, at most once a second, the last chunk of a
   change marked. The host keeps up to 16 records per player id and writes them to
   `saves/NNN.coop-partners.bin` / `coop-partners-nn.bin` with its save (`save_glue.c` / `mc.c` ->
-  `coop_save_written`).
+  `coop_save_written`). The host's copy the chunks go into (`own_in`) is cleared only for a new partner session (which
+  sends all its chunks first), not when the partner times out: a stalled guest (its game held 15 s, a link down one way)
+  comes back in the same session and sends only what changes. Up to 0.8.4, the time-out cleared the copy and the next
+  change made a record of that chunk and zeros: the guest joined again, or the host's save was loaded, with an empty
+  inventory, item box and status ("Restored your saved items" with nothing).
 * The host answers in its `PoseExt.rec` whether it has a record (for the lobby's ITEMS row) and puts
   the record into the first `EV_BLOB` it sends that joiner (chunks with `pad` 1).
 * **Rejoin**: `PoseExt.pid` and `PoseExt.tag` (`rdv_rejoin_tag`: BLAKE2b keyed with the secret over
@@ -1853,7 +1889,7 @@ interpolated with the in-between frames; it snaps on camera cuts and in vanilla 
 
 ## Protocol 42
 
-`COOP_VERSION` is **63**; both players need builds with the same version (a mismatch is reported,
+`COOP_VERSION` is **64**; both players need builds with the same version (a mismatch is reported,
 e.g. "The host uses co-op compatibility version 38; yours is 40. Use matching game builds."). The co-op server does not
 look at the game protocol. Version history in short: 11 join code, 1200-byte datagrams, checked
 events, `EV_ATR`; 12 `EV_FX`; 13 `EV_GRANT`; 14 `EV_TSCREEN`; 15 `EV_GONE`; 16 player id and rejoin
@@ -1874,7 +1910,7 @@ bytes); 34 the cutscene cast gives Claire and Chris no pick (each screen shows t
 list, set: not checked; [ACTORS.md](ACTORS.md) "Enemy Models"), so `EnemyOpts` is 88 bytes and `Event` 96; 47 (44-46 were the separate phase prototypes) snapshot records, quantized and delta-coded against the frame the peer acknowledged (`Pose.snap_ack` in the old `rsv`), with the motion's anchor and speed and a zombie's neck, and no count cap ("Snapshot records"), and `OPT2_OWNERSHIP`,
 `EV_ENEOWN`, `EV_PLY_HIT` / `EV_GRAB` / `EV_UNGRAB` either way, `EV_UNGRAB` state 2 ("Engaged-player ownership"); 48 `EV_ENEOWN` and `EV_ESTATE` for the Cerberus, the Hunter/Sweeper,
 the Bandersnatch and the anatomist too (each type's `exp0` with its pointer words kept, the `type` field taken), never for a
-record the room's scripts act on (a 47 peer would copy a zombie's `exp0` into theirs); within 48, `OPT2_OWNERSHIP` became the lobby rule "Shared Enemy Control", off by default (before, on unless `RECVX_COOP_OWNERSHIP=0`; nothing on the wire changed). 49: the randomizer's Types per Room is a target in Wild and Custom, and extra enemies may take kinds the room lacks under it (other enemies from the same seed; nothing on the wire changed). 50: extra enemies anywhere in a room, up to "Extra Enemies" whatever its records, each with a dead flag of its own (`SpawnNote.dead` 1024 + the bit, `EV_FLAGS` words 120..160), and the randomizer's records read from this visit's code (other enemies from the same seed). 51: extra enemies only where the player can walk (inside the camera zones, by the player's own walls, from the entry positions) and a random 0.."Extra Enemies" per room (other enemies from the same seed; nothing on the wire changed). 52: the guest makes the host's randomizer result of each room load instead of drawing its own (`EV_SPAWN` with `SpawnNote.pad` `SPAWN_NOTE_DONE`: the room file and how many notes follow, then `SPAWN_NOTE_RAND` per record changed; `SPAWN_NOTE_KEPT` is gone): the two sides classified the records from their own story flags. 53: a joiner that loads a room with the host elsewhere draws its randomizer result and extra enemies itself and sends them (`EV_SPAWN` from the joiner, `SPAWN_NOTE_XDONE`), the host that comes in while it is there makes the joiner's, and the joiner hands its enemies in with their state (`EV_ENEOWN` states 3 and 4, then `EV_UNGRAB`; "The hand-in"). 54: every type outside the boss fights is handed in, the dead ones too (`EV_ENEOWN` state 3 `stflg_b` 1), with up to 0x204 bytes of `exp0` (an enemy without a child its own size, `ATR_WORK` pointers as table and index); the extras the joiner killed are made dead on the host; `SPAWN_NOTE_DONE` carries the room's records' hash ("Room files that differ"). 55: `EneSnap.link` (1 + a linked part's parent slot, in the `SQ_ID` field's bits 16..23): a zombie's upper half is matched by its zombie, not by its slot ("Room files that differ"). 56: the player first in a room runs its enemies until it leaves ("Who runs the enemies"): `EV_ENEOWN` 1 a make-before-break hand-over (`pset` 1: the giver leaves; `tid` 0: without its state; `stflg_b`: its frame), 5 the room's runner (`COOP_ROOM_*`), 6 "it runs here now"; `COOP_HIT_FWD` (a hit passed on to the runner); `Pose.busy` `BUSY_PAUSED` 5 and `BUSY_DOOR` 6; snapshots also with the partner in another room; events that come ahead of a gap are kept; `EV_ESTATE` packed (`coop_zpack`). 57: bosses go with their state when their runner leaves through a door (`own_types` shared 2, their `rm_flg` bits after their work), a Black Widow with its legs off (leg records after its work), `EV_FX` `x1` / `ao` (an effect's `exp1` as a word of its owner's work: Alexia 1's burning blood) and `FX_POOL` (a blood pool as its call). 58: `EV_FX` `FX_CALL` (`fxc`: an effect starter's call with an enemy's or a player's node - the Tyrant's blood, claw planes and camera shakes, Steve's dust and sparks) and effect 301 (blood stains) as a generic entry. 59: `OPT2_SHOVE` 8 in `Pose.opts2` (the host's "Break Free Pushes Enemies" in effect, its Auto resolved) and `EV_ENE_HIT` `COOP_HIT_SHOVE` / `COOP_HIT_MARK` (a push for the enemy's runner from where the sender broke free; [ENEMIES.md](ENEMIES.md#breaking-free)). 60: `Pose.chr` 2 with `costume` 1 is the Dreamcast Steve (part file 16: the receiver's import, else the PS2's Steve; [IMPORT_DREAMCAST.md](IMPORT_DREAMCAST.md)); a build before it found no model there. 61: `EV_EMODEL` (the host's "Enemy Models"). 62: no address of the sender's process on the wire, so Windows and Linux builds play together ("Windows and Linux": `EV_ESTATE` sends what the receiver keeps of an enemy's work as zeros, the Tyrant's `ewP` and the zombie's line-of-sight wall are kept, a grab's stand-in goes masked), `EV_EMODEL` names an import by `em.key` (the guest draws the original without it), `COOP_HIT_MARK` is gone (Break Free has no grab immunity); within 62 (nothing on the wire changed, builds of 62 from before play with it): the stand-in shows the partner's poses played out ("The partner's playout"), snapshots go every 4th frame while the partner is in another room ("Datagrams"; the receiver takes the gaps as lost datagrams), and a server session sends through the relay too while its direct path is silent ([SERVER.md](SERVER.md) "Direct to relay"). 63: `PoseExt.plat` and `caps` in two of `br_pad`'s zero bytes (the sender's system and CPU, and `COOP_CAP_BIORAND_GEN`; see "PoseExt" and "BioRand"): a 62 build refused their non-zero bytes, so the version went up. `Pose.pflg` and `Pose.flr` were added inside protocol 18,
+record the room's scripts act on (a 47 peer would copy a zombie's `exp0` into theirs); within 48, `OPT2_OWNERSHIP` became the lobby rule "Shared Enemy Control", off by default (before, on unless `RECVX_COOP_OWNERSHIP=0`; nothing on the wire changed). 49: the randomizer's Types per Room is a target in Wild and Custom, and extra enemies may take kinds the room lacks under it (other enemies from the same seed; nothing on the wire changed). 50: extra enemies anywhere in a room, up to "Extra Enemies" whatever its records, each with a dead flag of its own (`SpawnNote.dead` 1024 + the bit, `EV_FLAGS` words 120..160), and the randomizer's records read from this visit's code (other enemies from the same seed). 51: extra enemies only where the player can walk (inside the camera zones, by the player's own walls, from the entry positions) and a random 0.."Extra Enemies" per room (other enemies from the same seed; nothing on the wire changed). 52: the guest makes the host's randomizer result of each room load instead of drawing its own (`EV_SPAWN` with `SpawnNote.pad` `SPAWN_NOTE_DONE`: the room file and how many notes follow, then `SPAWN_NOTE_RAND` per record changed; `SPAWN_NOTE_KEPT` is gone): the two sides classified the records from their own story flags. 53: a joiner that loads a room with the host elsewhere draws its randomizer result and extra enemies itself and sends them (`EV_SPAWN` from the joiner, `SPAWN_NOTE_XDONE`), the host that comes in while it is there makes the joiner's, and the joiner hands its enemies in with their state (`EV_ENEOWN` states 3 and 4, then `EV_UNGRAB`; "The hand-in"). 54: every type outside the boss fights is handed in, the dead ones too (`EV_ENEOWN` state 3 `stflg_b` 1), with up to 0x204 bytes of `exp0` (an enemy without a child its own size, `ATR_WORK` pointers as table and index); the extras the joiner killed are made dead on the host; `SPAWN_NOTE_DONE` carries the room's records' hash ("Room files that differ"). 55: `EneSnap.link` (1 + a linked part's parent slot, in the `SQ_ID` field's bits 16..23): a zombie's upper half is matched by its zombie, not by its slot ("Room files that differ"). 56: the player first in a room runs its enemies until it leaves ("Who runs the enemies"): `EV_ENEOWN` 1 a make-before-break hand-over (`pset` 1: the giver leaves; `tid` 0: without its state; `stflg_b`: its frame), 5 the room's runner (`COOP_ROOM_*`), 6 "it runs here now"; `COOP_HIT_FWD` (a hit passed on to the runner); `Pose.busy` `BUSY_PAUSED` 5 and `BUSY_DOOR` 6; snapshots also with the partner in another room; events that come ahead of a gap are kept; `EV_ESTATE` packed (`coop_zpack`). 57: bosses go with their state when their runner leaves through a door (`own_types` shared 2, their `rm_flg` bits after their work), a Black Widow with its legs off (leg records after its work), `EV_FX` `x1` / `ao` (an effect's `exp1` as a word of its owner's work: Alexia 1's burning blood) and `FX_POOL` (a blood pool as its call). 58: `EV_FX` `FX_CALL` (`fxc`: an effect starter's call with an enemy's or a player's node - the Tyrant's blood, claw planes and camera shakes, Steve's dust and sparks) and effect 301 (blood stains) as a generic entry. 59: `OPT2_SHOVE` 8 in `Pose.opts2` (the host's "Break Free Pushes Enemies" in effect, its Auto resolved) and `EV_ENE_HIT` `COOP_HIT_SHOVE` / `COOP_HIT_MARK` (a push for the enemy's runner from where the sender broke free; [ENEMIES.md](ENEMIES.md#breaking-free)). 60: `Pose.chr` 2 with `costume` 1 is the Dreamcast Steve (part file 16: the receiver's import, else the PS2's Steve; [IMPORT_DREAMCAST.md](IMPORT_DREAMCAST.md)); a build before it found no model there. 61: `EV_EMODEL` (the host's "Enemy Models"). 62: no address of the sender's process on the wire, so Windows and Linux builds play together ("Windows and Linux": `EV_ESTATE` sends what the receiver keeps of an enemy's work as zeros, the Tyrant's `ewP` and the zombie's line-of-sight wall are kept, a grab's stand-in goes masked), `EV_EMODEL` names an import by `em.key` (the guest draws the original without it), `COOP_HIT_MARK` is gone (Break Free has no grab immunity); within 62 (nothing on the wire changed, builds of 62 from before play with it): the stand-in shows the partner's poses played out ("The partner's playout"), snapshots go every 4th frame while the partner is in another room ("Datagrams"; the receiver takes the gaps as lost datagrams), and a server session sends through the relay too while its direct path is silent ([SERVER.md](SERVER.md) "Direct to relay"). 63: `PoseExt.plat` and `caps` in two of `br_pad`'s zero bytes (the sender's system and CPU, and `COOP_CAP_BIORAND_GEN`; see "PoseExt" and "BioRand"): a 62 build refused their non-zero bytes, so the version went up. 64: `PoseExt.look`, the sender's look when it is an imported model, as its key (`emodel_import_key`: the import's source and folder name, the same whatever order each player imported its games in; 0 otherwise; the extension grew to 112 bytes). The receiver draws it (in the game and in the lobby's preview) when it has that import and shows its game, else the character played, as before: a 63 build sent an import as the character played (`Pose.chr`), so with imported models from Umbrella or Darkside Chronicles the partner turned into Claire in the game while the co-op hub, which names an import by its key, showed it. `Pose.pflg` and `Pose.flr` were added inside protocol 18,
 `Pose.rcase` inside protocol 22, the aim pitch in `Pose.pflg`'s spare bits inside protocol 23 (0 means "not
 sent", and receivers fall back; a receiver before the pitch reads `pflg & 6` only and keeps the straight pose).
 
@@ -1946,7 +1982,7 @@ in a cutscene with `PF_SKIP` of its own and the partner's, sets `cb_flg 0x100000
 request ends with the cutscene; while the partner is no longer in one in our room, a pending request
 skips at once.
 
-### PoseExt (108 bytes)
+### PoseExt (112 bytes)
 
 `name[16]`, `lchr` (lobby model), `lobby` (lobby open), `items` (joiner: `ITEMS_NEW/SAVE/HOST/CURRENT`),
 `rec` (host: `REC_UNKNOWN/NONE/HAVE/OFF`), `note[40]` (what the player chose), `pid[16]` and `tag[16]`
@@ -1958,7 +1994,14 @@ Android; an unknown bit refused), one zero byte (else refused), `br_seed` (the s
 0xFFFFFFFF unknown), `br_id` (its identity, `biorand_id`: a hash of `log_pl0.txt` with the seed string and spoiler,
 and the room files' names and sizes; 0 no pack). A joiner whose `br_id` differs from the host's while the host's
 `br` is 1 says goodbye with `COOP_REJ_BIORAND`. Then (protocol 29) `imp_id`, the sender's imported models
-(`cast_import_id`, 0 none; see "Added enemies and options"). Only printable ASCII is shown. `plat` is shown with the partner's name in the lobby ("Ann (Android)") and in the
+(`cast_import_id`, 0 none; see "Added enemies and options"), and (protocol 64) `look`: the sender's look ("Character
+Model", as played) when it is an imported model, its key (`enemymdl.h emodel_import_key`, as `EV_EMODEL` names an import),
+0 otherwise. Any value passes the checks: the receiver looks it up in its own imports (`coop_glue.c coop_partner_look`,
+only those of a game it shows, logged once per key: "coop: the partner's look: our import K (name)" or "... an import we
+do not have ...: shown as the character played") and draws that one on the stand-in (`coop_look.c partner_chr`: its
+actor index, over the sender's own part file as a catalogue model) and in the lobby's preview (`g_coop.peer_lchr`
+`COOP_CHR_IMPORT + k`); one it lacks shows as the character played (`chr`). `pc/tools/coop_look_check.sh` (needs Umbrella
+and Darkside imports, `RECVX_IMPORT_MODS`) checks both ways and the lobby. Only printable ASCII is shown. `plat` is shown with the partner's name in the lobby ("Ann (Android)") and in the
 status line (F3, the lobby's STATUS: "127.0.0.1:7140, encrypted, Android arm64"), and logged ("coop: the partner
 plays on Android arm64 (cannot generate BioRand packs)"); `caps` decides the BioRand case below. Test aid:
 `RECVX_TEST_PLATFORM=android` sends Android without `COOP_CAP_BIORAND_GEN` and plays a guest's BioRand part as Android.
@@ -2411,6 +2454,22 @@ host's "If I were equipped with a lighter..." is open; with `RECVX_BIORAND_MODS`
 START of a BioRand game. It fails unless the host sends its state in the opening, the joiner joins 0/0 with the new-game
 inventory (BioRand: the pack's start inventory once, as many items from events as the host's new game had), and neither
 side crashes (main before `blob_now`: no state in all four).
+
+`pc/tools/coop_look_check.sh OUT [PORT]` (the same needs and `RECVX_IMPORT_MODS`, a mods folder whose `import/` holds
+`umbrella/` and `darkside/`, linked read-only; about a minute): the partner's imported look (protocol 64, `PoseExt.look`).
+Both players' Character Model is their first import. K: the host has Darkside only, the guest both, so the host's import
+is at another index in the guest's list; M: the other way round; L: as K with the guest in the lobby. It fails unless
+the guest shows the host's import at its own index (K), a player without the partner's import shows it as played (K's
+host, M's guest), the lobby's preview shows it (L), and neither side crashes (0.9.0: the partner was Claire in all).
+
+`pc/tools/coop_items_check.sh OUT [PORT]` (the same needs, about three minutes): saved partner inventories over two
+sessions. In the first the guest's bag is set and the host saves (save file 1 and its partners file); the second starts
+both again with the first's save folders, the host loads save 1 with the lobby's START and the guest joins with *Saved
+with the host*. P: plain, the guest joins again in the second session; T: in the first the guest sends nothing for a while
+(`RECVX_COOP_DROP`), the host times it out and the same session comes back, then only its health changes, it joins again
+and the host saves. It fails unless the host's save holds the guest's bag (T: and the later health), the guest joins again
+with it and joins the second session with it. Main before the `own_in` fix: T's guest joined again, and the second
+session, with an empty inventory.
 
 `pc/tools/coop_gone_check.sh OUT [PORT]` (the same needs, about three minutes): a new game in 0/6 with an extra enemy
 (the host's `enemy_extra`), the joiner with `coop_follow = 0`; three pairs at once. A: the host goes to 0/7, the joiner

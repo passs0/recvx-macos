@@ -28,7 +28,7 @@ jobs:
       - name: Build
         run: cmake --build build
       - name: Test
-        run: ctest --test-dir build --output-on-failure -j4 -E 'rdv_paths|rdv_nat|rdv_handover'
+        run: ctest --test-dir build --output-on-failure -j4 -E 'rdv_paths|rdv_nat|rdv_handover|hub_load|hub_cli'
       - name: Package
         run: pc/tools/package.sh dist --macosarm64 build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

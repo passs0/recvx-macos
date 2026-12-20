@@ -2,7 +2,12 @@
  * (biorand_spoiler, pc/src/host/spoiler.c) as a list in the game's style - each room by area with its item spots,
  * the original item's icon and name, then what BioRand put there; or by the door randomizer's segments (their rooms,
  * the keys their locked doors need), or without doors by the parts BioRand placed the key items in. Key items only on
- * a toggle; the room the player is in is marked and shown first.
+ * a toggle; the room the player is in is marked and shown first. With doors a third view, DOOR MAP: the door graph
+ * (spoiler_layout) - each room a box with its name in the segment its doors are in (a segment's end room also starts
+ * the next one: a box in both, joined by an orange line), a line to each room its doors lead to (an arrow when one-way,
+ * the keys at its middle), the segments as groups; moved and zoomed with the sticks, L2/R2, a drag, the wheel or a
+ * pinch; the chosen room's doors in a panel, and the route: the fewest doors from the player's room to the room
+ * confirmed (spoiler_route).
  *
  * It is a pause: F8 asks bhSysCallEvent for the game's own pause (system.c, as its PAUSE: ss_flg 0x80000000, every
  * control stopped by sp_flg 0, the world drawn as it stands, the music playing on), this screen is drawn in PAUSE's
@@ -11,7 +16,8 @@
  *
  * Nothing is read per open: the log is read once per pack (biorand.c), the item icons are the trade screen's
  * textures (trade_glue.c pc_item_icons: loaded while a user wants them, released after; user ICON_USER), the rows are
- * a static array rebuilt in place. Game thread, except spoiler_key (main thread: F8, Escape). */
+ * one heap array (made at the first open, kept) rebuilt in place, the map's layout another (Map). Game thread, except
+ * spoiler_key (main thread: F8, Escape). */
 #include "../../decomp/include/ps2/veronica/prog/types.h"
 #include "../../decomp/include/ps2/veronica/prog/main.h"
 #include "../../decomp/include/ps2/veronica/prog/sdfunc.h"
@@ -24,6 +30,7 @@
 #include "../src/host/lang.h"
 #include "../src/host/lobby.h"
 #include "../src/host/menu_mouse.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -35,11 +42,13 @@ void pc_ui_text(float x, float y, const char* s, float sc, unsigned int argb);
 float pc_ui_text_w(const char* s, float sc);
 void pc_ui_rect(float x0, float y0, float x1, float y1, unsigned int argb, float z);
 void pc_ui_arrow(float x, float y, int dir, unsigned int argb);
+void pc_ui_poly(const float* p, int n, unsigned int col, float z);   /* ui_rows.c */
 int pc_overlay_begin(int kind);
 void pc_overlay_end(void);
 int pc_item_icons(int user, int on);
 void pc_item_icon(unsigned int w, float x, float y, float sc, unsigned int argb, float z);
 unsigned int AdvGetCancelButton(void);
+unsigned int AdvGetOkButton(void);
 extern int coop_on;
 
 enum { BTN_L2 = 0x1, BTN_R2 = 0x2, BTN_L1 = 0x4, BTN_R1 = 0x8, BTN_TRI = 0x10, BTN_SQUARE = 0x80, BTN_SELECT = 0x100,
@@ -64,14 +73,16 @@ enum { K_F8 = 1, K_ESC = 2 };
 #define Z_UI 1.3f
 
 enum { R_AREA, R_ROOM, R_ITEM, R_SEG, R_NEED, R_PART, R_OTHER, R_INVHEAD, R_INV, R_TEXT };
+#define V_MAP 2                         /* the door map's view (no rows: map_draw) */
+#define MAX_PATH 64
 typedef struct { unsigned char kind; unsigned char sub; short idx; } Row;   /* sub: R_NEED / R_INV the first icon */
 #define MAX_ROWS (SP_ITEMS * 2 + SP_ROOMS + 3 * SP_SEGS + 32)
 #define PER_LINE 9                      /* icons on an R_NEED / R_INV row */
 
-static Row rows[MAX_ROWS];
+static Row* rows;                       /* MAX_ROWS, made at the first open and kept (not in the 0x40000000 window) */
 static struct {
     int open, closing;                  /* open: the screen is up; closing: closed, the pause ends at the next bhSysCallEvent */
-    int view, keys;                     /* view 0 by area, 1 by segment (or part); keys: key items only */
+    int view, keys;                     /* view 0 by area, 1 by segment (or part), V_MAP; keys: key items only */
     int top, n;                         /* the first row shown, the rows */
     int state;                          /* SPOILER_*, or -1 no BioRand game */
     int here;                           /* the player's room (its code), -1 */
@@ -79,18 +90,42 @@ static struct {
     unsigned int frames;                /* drawn while open (the log) */
     const Spoiler* sp;
     MouseTake mt;
+    /* the door map: the route's target (0 none, kept while the pack is), the route there from the player's room (its
+       doors; npath: their count, 0 there, -1 none, -2 no target) */
+    unsigned short target;
+    int npath;
+    short path[MAX_PATH];
 } sm;
 static int keys_req, req_age;           /* spoiler_key's, the frames an F8 waited for a pause */
 static void set_view(int v);
 static void toggle_keys(void);
+static void map_open(void);
+static void map_draw(void);
+static void map_input(unsigned int press, unsigned int rept, unsigned int ok, MouseTake* m);
 
 /* ---------------------------------------------------------------- texts */
-/* id's name: the game's in its language (cheat_glue.c read_names), else BioRand's split at its capitals */
+/* the English game's short item names in full (the inventory's width made them short; "{" and "|" are its font's
+   alpha and sigma); another language's names are shown as they are */
+static const char* const full_items[][2] = {
+    { "F. Aid Spray", "First Aid Spray" }, { "M.Gun Bullets", "Machine Gun Bullets" }, { "A.Rifle Bullets", "Assault Rifle Bullets" },
+    { "Sp. Alloy Emblem", "Special Alloy Emblem" }, { "Chem.Storage Key", "Chemical Storage Key" }, { "Sq. Valve Handle", "Square Valve Handle" },
+    { "Clement {", "Clement Alpha" }, { "Clement |", "Clement Sigma" },
+};
+
+/* id's name: the game's in its language (cheat_glue.c read_names; full_items), else BioRand's split at its capitals */
 static const char* item_name(int id, const char* br, char* buf, int n)
 {
     int k = 0;
     if (id == 0) return tr("(nothing)");
-    if (id > 0 && id < CHEAT_ITEMS && g_cheat.names[id][0]) return g_cheat.names[id];
+    if (id > 0 && id < CHEAT_ITEMS && g_cheat.names[id][0]) {
+        for (k = 0; k < (int)(sizeof(full_items) / sizeof(full_items[0])); k++)
+            if (!strcmp(g_cheat.names[id], full_items[k][0])) return full_items[k][1];
+        /* the two crest keys, "S" and "G" in the English name: by BioRand's name, as the game's spelling of them is unchecked */
+        if (!strncmp(g_cheat.names[id], "Crest Key", 9) && (!strcmp(br, "CrestKeyS") || !strcmp(br, "CrestKeyG")))
+            return br[8] == 'S' ? "Crest Key Silver" : "Crest Key Gold";
+        return g_cheat.names[id];
+    }
+    k = 0;
     if (!br[0]) return "?";
     for (const char* s = br; *s && k < n - 2; s++) {
         if (s > br && *s >= 'A' && *s <= 'Z' && s[-1] >= 'a' && s[-1] <= 'z') buf[k++] = ' ';
@@ -100,12 +135,22 @@ static const char* item_name(int id, const char* br, char* buf, int n)
     return buf;
 }
 
-/* "Cell block (start)" (area view: without its area's "Prison: "), else "Room 11" */
+/* "Cell block (start)" (area view: without its area's "Prison: "), else "Room 11"; the door map: a name another room
+   of the log has too (a room's story cases, 5010 / 5011; Claire's and Chris's 7070 / A070) gets its file, "(RM_4011)" */
 static const char* room_name(unsigned short code, int short_name, char* buf, int n)
 {
-    const char* nm = tp_place_name(spoiler_room_stage(code), spoiler_room_room(code)), *c;
+    const char* nm = tp_place_full(spoiler_room_stage(code), spoiler_room_room(code)), *c;
     if (!nm) snprintf(buf, n, tr("Room %d"), spoiler_room_room(code));
     else snprintf(buf, n, "%s", short_name && (c = strstr(nm, ": ")) ? c + 2 : nm);
+    for (int i = 0; nm && sm.view == V_MAP && i < sm.sp->nroom; i++) {
+        unsigned short o = sm.sp->room[i].code;
+        const char* on = o != code ? tp_place_full(spoiler_room_stage(o), spoiler_room_room(o)) : NULL;
+        if (on && !strcmp(on, nm)) {
+            size_t k = strlen(buf);
+            snprintf(buf + k, n - k, " (RM_%d%02d%d)", spoiler_room_stage(code), spoiler_room_room(code), spoiler_room_variant(code));
+            break;
+        }
+    }
     return buf;
 }
 
@@ -144,6 +189,7 @@ static void build(void)
     int r, s, k, stage = -99;
     sm.n = 0;
     if (sm.state != SPOILER_OK) { add(R_TEXT, sm.state, 0); return; }
+    if (sm.view == V_MAP) return;   /* (the graph: map_draw) */
     if (!sp->nitem) { add(R_TEXT, 100, 0); return; }
     if (sm.view == 0) {
         if (sp->ninv && !sm.keys) {
@@ -176,9 +222,35 @@ static void build(void)
     }
 }
 
+/* ---------------------------------------------------------------- the door map's rows */
+static int ndoors(unsigned short code)
+{
+    int n = 0;
+    for (int d = 0; d < sm.sp->ndoor; d++) n += sm.sp->door[d].from == code;
+    return n;
+}
+
+/* the map's room for a game room: it, else another story case of it with doors, else 0 */
+static unsigned short map_room(int code)
+{
+    const SpRoom* r = spoiler_room(sm.sp, (unsigned short)code);
+    if (r && ndoors(r->code)) return r->code;
+    for (int i = 0; i < sm.sp->nroom; i++)
+        if ((sm.sp->room[i].code & 0xFFF0) == (code & 0xFFF0) && ndoors(sm.sp->room[i].code)) return sm.sp->room[i].code;
+    return 0;
+}
+
+static int one_way(const SpDoor* d)   /* no door of its target leads back through the door it arrives at */
+{
+    for (int i = 0; i < sm.sp->ndoor; i++)
+        if (sm.sp->door[i].from == d->to && sm.sp->door[i].door == d->entr && sm.sp->door[i].to == d->from) return 0;
+    return 1;
+}
+
 static int max_top(void) { return sm.n > VIS - 1 ? sm.n - (VIS - 1) : 0; }   /* (VIS - 1: a pinned heading takes a row) */
 static void scroll_to(int t) { sm.top = t < 0 ? 0 : t > max_top() ? max_top() : t; }
 static int head(int k) { return k == R_AREA || k == R_SEG || k == R_PART || k == R_OTHER || k == R_INVHEAD; }
+static int nviews(void) { return sm.state == SPOILER_OK && spoiler_has_doors(sm.sp) ? 3 : 2; }
 
 /* the row of the player's room (any of its story cases when not this one), -1 */
 static int here_row(void)
@@ -215,12 +287,19 @@ static int tex_used(void)   /* the game's texture entries in use (the log: the i
     return n;
 }
 
-static void open(void)
+static int open(void)
 {
+    if (!rows && !(rows = malloc(MAX_ROWS * sizeof(Row)))) { host_log("spoiler: out of memory\n"); return 0; }
     sm.sp = NULL;
     sm.state = -1;
-    if (biorand_active()) sm.sp = biorand_spoiler(&sm.state);
+    {
+        static const Spoiler* last;   /* the map's route target is kept while the pack is */
+        if (biorand_active()) sm.sp = biorand_spoiler(&sm.state);
+        if (sm.sp != last) { last = sm.sp; sm.target = 0; }
+    }
     sm.here = (sys->stg_no + 1) << 12 | (sys->rom_no & 0xFF) << 4 | (sys->rcase & 0xF);
+    if (sm.view >= nviews()) sm.view = 0;
+    if (nviews() == 3) map_open();
     sm.stv = sys->stv_tm;
     sm.top = 0;
     sm.open = 1;
@@ -231,6 +310,7 @@ static void open(void)
     sm.frames = 0;
     host_log("spoiler: open in %04X (%d rows); play time %d, player at %.1f %.1f motion %u frame %d; %d texture entries in use\n", sm.here, sm.n,
              sys->stv_tm, plp->px, plp->pz, plp->mtn_no, plp->frm_no, tex_used());
+    return 1;
 }
 
 static void close_screen(void)
@@ -255,8 +335,7 @@ int pc_spoiler_want(void)
     __atomic_and_fetch(&keys_req, ~K_F8, __ATOMIC_ACQ_REL);
     if (coop_on) host_log("spoiler: not in co-op (the partner's game runs on)\n");
     if (coop_on || sm.open || sm.closing) return 0;
-    open();
-    return 1;
+    return open();
 }
 
 int pc_spoiler_up(void) { return sm.open || sm.closing; }
@@ -280,7 +359,7 @@ void spoiler_tick(void)
     if (st_n > 0 && st_from >= 0 && gs_frame_count() >= (uint64_t)st_from && ++st_t % 6 == 0) {   /* F8 every 6 frames: open, close */
         if (sm.open) {   /* a bit of each: a scroll, every 5th the other view, every 7th the key items */
             scroll_to(sm.top + st_n % 40);
-            if (st_n % 5 == 0) set_view(!sm.view);
+            if (st_n % 5 == 0) set_view((sm.view + 1) % nviews());
             if (st_n % 7 == 0) toggle_keys();
             if (--st_n == 0) host_log("spoiler: stress done\n");
         }
@@ -310,8 +389,24 @@ static void group(int dir)
 }
 
 static int in(float x, float y, float x0, float y0, float x1, float y1) { return x >= x0 && x < x1 && y >= y0 && y < y1; }
-static float tab_x(int t) { return LX + t * 150; }
+
+static int pinned(void)   /* the heading drawn pinned in the list's first slot, -1 none (as draw) */
+{
+    int h = sm.top;
+    while (h >= 0 && h < sm.n && !head(rows[h].kind)) h--;
+    return h >= 0 && h != sm.top && sm.n ? h : -1;
+}
+
+static int row_at(int slot)   /* the row drawn in a slot of the list, -1 */
+{
+    int i;
+    if (slot < 0 || slot >= VIS) return -1;
+    i = pinned() >= 0 ? (slot ? sm.top + slot - 1 : pinned()) : sm.top + slot;
+    return i < sm.n ? i : -1;
+}
 static float keys_x(void) { return RX - pc_ui_text_w("KEY ITEMS ONLY", 0.5f) - 20; }
+static float tab_w(void) { float w = (keys_x() - LX - 8) / nviews(); return w > 150 ? 150 : w; }   /* (three: left of the toggle) */
+static float tab_x(int t) { return LX + t * tab_w(); }
 static float close_x(void) { return RX - pc_ui_text_w("CLOSE", 0.5f) - 12; }
 
 static void set_view(int v) { if (v != sm.view) { sm.view = v; sm.top = 0; rebuild(sm.view == 0); CallSystemSe(0, 2); } }
@@ -320,9 +415,9 @@ static void toggle_keys(void) { sm.keys = !sm.keys; sm.top = 0; rebuild(sm.view 
 static void input(void)
 {
     unsigned int press = Pad[CurrentPortId].press, rept = Pad[CurrentPortId].Rept;
-    unsigned int cancel = sys->keytype < 3 ? AdvGetCancelButton() : 0x40;
+    unsigned int cancel = sys->keytype < 3 ? AdvGetCancelButton() : 0x40, ok = sys->keytype < 3 ? AdvGetOkButton() : 0x20;
     MouseTake* m = &sm.mt;
-    int k = __atomic_exchange_n(&keys_req, 0, __ATOMIC_ACQ_REL);
+    int k = __atomic_exchange_n(&keys_req, 0, __ATOMIC_ACQ_REL), map = sm.view == V_MAP && sm.state == SPOILER_OK;
     g_menu_mouse.active = 1;   /* the cursor shows (pc_in_play is off in a pause) */
     g_lobby_io.list_on = 1;    /* Page Up / Down, Home, End (lobby_io.c) */
     menu_mouse_take(m);
@@ -335,22 +430,24 @@ static void input(void)
         else if (key == LK_HOME) scroll_to(0);
         else if (key == LK_END) scroll_to(max_top());
     }
-    if (m->wheel) scroll_to(sm.top - 3 * m->wheel);
     if (m->left) {
-        if (in(m->x, m->y, tab_x(0) - 6, TAB_Y - 4, tab_x(0) + 140, TAB_Y + 18)) set_view(0);
-        else if (in(m->x, m->y, tab_x(1) - 6, TAB_Y - 4, tab_x(1) + 140, TAB_Y + 18)) set_view(1);
-        else if (in(m->x, m->y, keys_x() - 4, TAB_Y - 4, RX + 6, TAB_Y + 18)) toggle_keys();
-        else if (in(m->x, m->y, close_x() - 6, HELP_Y - 4, RX + 10, HELP_Y + 18)) close_screen();
-        else if (sm.n > VIS && in(m->x, m->y, RX + 6, LIST_Y, RX + 20, LIST_Y + VIS * RH))   /* the scroll bar: there */
+        int t;
+        for (t = 0; t < nviews() && !in(m->x, m->y, tab_x(t) - 6, TAB_Y - 4, tab_x(t) + tab_w() - 10, TAB_Y + 18); t++) {}
+        if (t < nviews()) { set_view(t); return; }
+        if (in(m->x, m->y, close_x() - 6, HELP_Y - 4, RX + 10, HELP_Y + 18)) { close_screen(); return; }
+        if (!map && in(m->x, m->y, keys_x() - 4, TAB_Y - 4, RX + 6, TAB_Y + 18)) toggle_keys();
+        else if (!map && sm.n > VIS && in(m->x, m->y, RX + 6, LIST_Y, RX + 20, LIST_Y + VIS * RH))   /* the scroll bar: there */
             scroll_to((int)((m->y - LIST_Y) / (VIS * RH) * sm.n) - VIS / 2);
     }
+    if (map) { map_input(press, rept, ok, m); return; }
+    if (m->wheel) scroll_to(sm.top - 3 * m->wheel);
     if (rept & BTN_UP) scroll_to(sm.top - 1);
     else if (rept & BTN_DOWN) scroll_to(sm.top + 1);
     else if (rept & (BTN_LEFT | BTN_L2)) scroll_to(sm.top - VIS);
     else if (rept & (BTN_RIGHT | BTN_R2)) scroll_to(sm.top + VIS);
     else if (press & BTN_L1) group(-1);
     else if (press & BTN_R1) group(1);
-    else if (press & BTN_TRI) set_view(!sm.view);
+    else if (press & BTN_TRI) set_view((sm.view + 1) % nviews());
     else if (press & BTN_SQUARE) toggle_keys();
     else if (press & BTN_SELECT) { jump_here(); CallSystemSe(0, 2); }
 }
@@ -384,6 +481,56 @@ static void item_text(int id, const char* br, int n, float x, float y, float w, 
     text_fit(x, y + 5, t, 0.48f, w, col);
 }
 
+/* room rm's line from x: its name (short under an area heading), "(you are here)" or its enemy, its RM_ file and code */
+static void room_line(const SpRoom* rm, int here, int short_name, float x, float y)
+{
+    char b[160], nb[96];
+    float w;
+    room_name(rm->code, short_name, nb, sizeof(nb));
+    snprintf(b, sizeof(b), "RM_%d%02d%d  %04X", spoiler_room_stage(rm->code), spoiler_room_room(rm->code), spoiler_room_variant(rm->code), rm->code);
+    w = pc_ui_text_w(b, 0.4f);
+    if (here) pc_ui_rect(LX - 2, y + 2, RX, y + RH - 3, 0x5040C060, Z_UI);
+    text_fit(x, y + 5, nb, 0.52f, RX - x - w - 144, here ? 0xFF80FF80 : 0xFFFFFFFF);
+    pc_ui_text(RX - w - 4, y + 7, b, 0.4f, 0xFF9090A0);
+    if (here) text_fit(RX - w - 140, y + 7, "(you are here)", 0.4f, 130, 0xFF80FF80);
+    else if (rm->enemy[0]) { tr_snprintf(b, sizeof(b), tr("Enemy: %s"), rm->enemy); text_fit(RX - w - 140, y + 7, b, 0.4f, 130, 0xFFE09090); }
+}
+
+/* a door of the map's panel, x0..x1 (20 high): "Door 3", an arrow, the room it leads to (green the player's, pink the
+   route's target), a note when the way back is not the same, the keys it asks for */
+/* an arrow head, its tip at x, y, pointing along dx, dy (a unit vector), s long */
+static void tri(float x, float y, float dx, float dy, float s, unsigned int col)
+{
+    float t[6] = { x, y, x - dx * s - dy * s * 0.62f, y - dy * s + dx * s * 0.62f, x - dx * s + dy * s * 0.62f, y - dy * s - dx * s * 0.62f };
+    pc_ui_poly(t, 3, col, Z_UI);
+}
+
+static void door_line(const SpDoor* d, float x0, float x1, float y)
+{
+    char b[TR_TEXT_MAX], nb[96];
+    const char* note = d->flags & SPD_SELF ? "(leads back into this room)" : d->flags & SPD_OTHER_SIDE ? "(opens from the other side)" :
+                       one_way(d) ? "(one-way)" : NULL;
+    unsigned int col = d->to == map_room(sm.here) ? 0xFF80FF80 : d->to == sm.target ? 0xFFFF80E0 : 0xFFFFFFFF;
+    float x = x0 + 6, kw = 0, nw, ow = 0, avail;
+    int k;
+    if (d->door == 255) snprintf(b, sizeof(b), "%s", "Passage");
+    else tr_snprintf(b, sizeof(b), tr("Door %d"), d->door);
+    text_fit(x, y + 5, b, 0.36f, 46, 0xFFA0A0A0);
+    pc_ui_rect(x + 48, y + 9, x + 56, y + 11, col, Z_UI);
+    tri(x + 62, y + 10, 1, 0, 7, col);
+    for (k = 0; k < d->nneed; k++) kw += d->need[k] > 0 && d->need[k] < CHEAT_ITEMS && (itemdata[d->need[k]].type & 0x100) ? 54 : 27;
+    x += 64;
+    avail = x1 - x - kw - 4;
+    if (note) { ow = pc_ui_text_w(note, 0.34f); if (ow > avail * 0.45f) ow = avail * 0.45f; }
+    room_name(d->to, 0, nb, sizeof(nb));
+    nw = pc_ui_text_w(nb, 0.42f);
+    if (nw > avail - ow - 6) nw = avail - ow - 6;
+    text_fit(x, y + 3, nb, 0.42f, nw, col);
+    if (note) text_fit(x + nw + 6, y + 6, note, 0.34f, ow, 0xFFE0A060);
+    for (x = x1 - kw, k = 0; k < d->nneed; k++)
+        if (d->need[k] > 0 && d->need[k] < CHEAT_ITEMS) { pc_item_icon((unsigned int)d->need[k] << 16, x, y, 0.4f, 0xFFFFFFFF, 1.0f); x += itemdata[d->need[k]].type & 0x100 ? 54 : 27; }
+}
+
 static void draw_row(int i, float y)
 {
     const Spoiler* sp = sm.sp;
@@ -396,8 +543,9 @@ static void draw_row(int i, float y)
                         r->idx == SPOILER_MISSING ? "This BioRand pack has no spoiler log (log_pl0.txt)." :
                         r->idx == SPOILER_BROKEN ? "The spoiler log could not be read: it is not a BioRand log." :
                         r->idx == 100 ? "The spoiler log lists no item spots." :
-                        r->idx == 101 ? "Doors not randomized: the key items by the parts BioRand placed them in." : "";
-        text_fit(LX, y + 5, s, 0.5f, RX - LX, r->idx == 101 ? 0xFFA0A0A0 : 0xFFF0C060);
+                        r->idx == 101 ? "Doors not randomized: the key items by the parts BioRand placed them in." :
+                        r->idx == 102 ? "No door of this room is in the spoiler log." : "";
+        text_fit(LX + (r->idx == 102 ? 8 : 0), y + 5, s, 0.5f, RX - LX, r->idx >= 101 ? 0xFFA0A0A0 : 0xFFF0C060);
         break;
     }
     case R_AREA: case R_SEG: case R_PART: case R_OTHER: case R_INVHEAD: {
@@ -432,20 +580,7 @@ static void draw_row(int i, float y)
         }
         break;
     }
-    case R_ROOM: {
-        const SpRoom* rm = &sp->room[r->idx];
-        int here = rm->code == sm.here || i == here_row();
-        float w;
-        room_name(rm->code, sm.view == 0, nb, sizeof(nb));
-        snprintf(b, sizeof(b), "RM_%d%02d%d  %04X", spoiler_room_stage(rm->code), spoiler_room_room(rm->code), spoiler_room_variant(rm->code), rm->code);
-        w = pc_ui_text_w(b, 0.4f);
-        if (here) pc_ui_rect(LX - 2, y + 2, RX, y + RH - 3, 0x5040C060, Z_UI);
-        text_fit(LX + 6, y + 5, nb, 0.52f, RX - LX - w - 150, here ? 0xFF80FF80 : 0xFFFFFFFF);
-        pc_ui_text(RX - w - 4, y + 7, b, 0.4f, 0xFF9090A0);
-        if (here) text_fit(RX - w - 140, y + 7, "(you are here)", 0.4f, 130, 0xFF80FF80);
-        else if (rm->enemy[0]) { snprintf(b, sizeof(b), tr("Enemy: %s"), rm->enemy); text_fit(RX - w - 140, y + 7, b, 0.4f, 130, 0xFFE09090); }
-        break;
-    }
+    case R_ROOM: room_line(&sp->room[r->idx], sp->room[r->idx].code == sm.here || i == here_row(), sm.view == 0, LX + 6, y); break;
     case R_ITEM: {
         const SpItem* it = &sp->item[r->idx];
         unsigned int col = it->key ? 0xFFFFE060 : 0xFFE0E0E0;
@@ -461,6 +596,403 @@ static void draw_row(int i, float y)
         break;
     }
     }
+}
+
+/* ---------------------------------------------------------------- the door map: a graph */
+#define GY0 94.0f                       /* the graph's area: top and bottom (its sides: the whole view, widescreen too) */
+#define GY1 338.0f
+#define PANEL_Y 342.0f                  /* the chosen room's panel */
+#define ZMAX 3.0f
+typedef struct {
+    SpLayout l;                         /* its nodes: a room in a segment (spoiler.h) */
+    const Spoiler* sp;                  /* the log laid out */
+    float cx, cy, z, tx, ty, tz;        /* the view: the world point at the area's centre, 2D px a world unit; t*: where it eases to */
+    float hx, hy, lx, ly;               /* the left button: pressed at, last seen */
+    int sel, seg, held;                 /* the chosen node (-1), the group shown (-1 all), the left button held (2: dragged) */
+} Map;
+static Map* mp;
+extern volatile unsigned char pad_rstick[2];   /* pad.c */
+void pc_ui_bar(float x0, float y0, float x1, float y1, float w, unsigned int col, float z);       /* ui_rows.c */
+int pc_ui_text_wrap(float x, float y, float w, const char* s, float sc, unsigned int argb, int max_lines);
+int pc_ui_text_lines(float w, const char* s, float sc, int max_lines);
+float pc_hor_scale(void);
+static const unsigned int seg_cols[SP_SEGS + 1] = { 0xFF5C9CFF, 0xFFF0A040, 0xFFC078F0, 0xFF40C8C0, 0xFFF07090, 0xFFB8B840, 0xFF8890F8, 0xFFC08858, 0xFF909090 };
+
+static int grp_of(int i) { return mp->l.grp[i]; }
+static unsigned short code_of(int i) { return sm.sp->room[mp->l.room[i]].code; }
+static int on_map(int i) { return i >= 0 && i < mp->l.n; }
+static int node_for(unsigned short code)   /* the room's first node (a segment's end room has a second one, the next segment's start), -1 */
+{
+    for (int i = 0; code && i < mp->l.n; i++) if (code_of(i) == code) return i;
+    return -1;
+}
+static float ax0, ax1;                  /* the graph's area's sides (map_input sets them: the whole view) */
+#define gx0() ax0
+#define gx1() ax1
+static void area(void) { ax0 = 326.0f - 320.0f * pc_hor_scale(); ax1 = 314.0f + 320.0f * pc_hor_scale(); }
+static float scr_x(float x) { return (gx0() + gx1()) / 2 + (x - mp->cx) * mp->z; }
+static float scr_y(float y) { return (GY0 + GY1) / 2 + (y - mp->cy) * mp->z; }
+static float zclamp(float z) { return z < 0.03f ? 0.03f : z > ZMAX ? ZMAX : z; }
+static int shown_grp(int i) { return mp->seg < 0 || grp_of(i) == mp->seg; }
+
+/* the view eases to centre world x, y at zoom z (0: as it is) */
+static void look_at(float x, float y, float z)
+{
+    mp->tx = x; mp->ty = y;
+    if (z > 0) mp->tz = zclamp(z);
+}
+
+static void fit(const int* b)   /* box x0 y0 x1 y1 in view */
+{
+    float zx = (gx1() - gx0() - 16) / (float)(b[2] - b[0] + 80), zy = (GY1 - GY0 - 36) / (float)(b[3] - b[1] + 80), z = zclamp(zx < zy ? zx : zy);
+    look_at((b[0] + b[2]) / 2.0f, (b[1] + b[3]) / 2.0f - 14 / z, z);   /* (room above for its heading) */
+}
+
+static void focus(int i, float z) { if (on_map(i)) look_at(mp->l.x[i] + SP_NODE_W / 2.0f, mp->l.y[i] + SP_NODE_H / 2.0f, z); }
+
+/* the route: from the player's room to the target, again when either changed */
+static void route(void)
+{
+    unsigned short h = map_room(sm.here);
+    sm.npath = h && sm.target ? spoiler_route(sm.sp, h, sm.target, sm.path, MAX_PATH) : -2;
+}
+
+/* the screen opens on the map (or its view is chosen): laid out once per log, the player's room chosen and in the middle */
+static void map_open(void)
+{
+    if (!mp && !(mp = calloc(1, sizeof(Map)))) { host_log("spoiler: out of memory\n"); return; }
+    if (mp->sp != sm.sp) {
+        spoiler_layout(sm.sp, &mp->l);
+        mp->sp = sm.sp;
+        mp->cx = mp->l.w / 2.0f; mp->cy = mp->l.h / 2.0f; mp->z = 0.1f;
+    }
+    mp->seg = -1; mp->held = 0;
+    area();
+    mp->sel = node_for(map_room(sm.here));
+    if (mp->sel < 0) mp->sel = node_for(sm.sp->nseg ? sm.sp->seg[0].from : 0);
+    focus(mp->sel, 0.85f);
+    route();
+    host_log("spoiler: door map %d x %d, %d nodes, chosen %d\n", mp->l.w, mp->l.h, mp->l.n, mp->sel);
+}
+
+static void zoom_at(float f, float px, float py)   /* by f about 2D point px, py (the world point there stays) */
+{
+    float z = zclamp(mp->z * f), wx = mp->cx + (px - (gx0() + gx1()) / 2) / mp->z, wy = mp->cy + (py - (GY0 + GY1) / 2) / mp->z;
+    mp->cx = mp->tx = wx - (px - (gx0() + gx1()) / 2) / z;
+    mp->cy = mp->ty = wy - (py - (GY0 + GY1) / 2) / z;
+    mp->z = mp->tz = z;
+}
+
+static void pan(float dx, float dy) { mp->cx = mp->tx -= dx / mp->z; mp->cy = mp->ty -= dy / mp->z; }   /* by 2D px */
+
+static void choose(int i)
+{
+    if (i == mp->sel || !on_map(i)) return;
+    mp->sel = i;
+    CallSystemSe(0, 2);
+}
+
+/* the node at 2D x, y (or the nearest within 10 px: small far out, a finger), -1 */
+static int node_at(float x, float y)
+{
+    int best = -1;
+    float bd = 100;
+    for (int i = 0; i < mp->l.n; i++) {
+        float dx = 0, dy = 0, x0 = scr_x(mp->l.x[i]), y0 = scr_y(mp->l.y[i]);
+        if (x < x0) dx = x0 - x; else if (x > scr_x(mp->l.x[i] + SP_NODE_W)) dx = x - scr_x(mp->l.x[i] + SP_NODE_W);
+        if (y < y0) dy = y0 - y; else if (y > scr_y(mp->l.y[i] + SP_NODE_H)) dy = y - scr_y(mp->l.y[i] + SP_NODE_H);
+        if (dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = i; }
+    }
+    return best;
+}
+
+/* the chosen node's nearest neighbour that way (the d-pad), kept in view */
+static void step(int dx, int dy)
+{
+    int best = -1, s = mp->sel;
+    float bs = 1e30f;
+    if (s < 0) return;
+    for (int i = 0; i < mp->l.n; i++) {
+        float ex = (float)(mp->l.x[i] - mp->l.x[s]), ey = (float)(mp->l.y[i] - mp->l.y[s]), along = ex * dx + ey * dy, across = ex * dy - ey * dx;
+        if (across < 0) across = -across;
+        if (i == s || along <= 0 || across > 2 * along || !shown_grp(i)) continue;
+        if (along + 2 * across < bs) { bs = along + 2 * across; best = i; }
+    }
+    if (best < 0) return;
+    choose(best);
+    if (scr_x(mp->l.x[best]) < gx0() || scr_x(mp->l.x[best] + SP_NODE_W) > gx1() || scr_y(mp->l.y[best]) < GY0 || scr_y(mp->l.y[best] + SP_NODE_H) > GY1)
+        focus(best, 0);
+}
+
+/* Confirm on a room: the route there (from the player's room), again: none */
+static void target(int i)
+{
+    if (!on_map(i)) return;
+    sm.target = sm.target == code_of(i) ? 0 : code_of(i);
+    route();
+    CallSystemSe(0, sm.target ? 1 : 0);
+}
+
+static void seg_step(int d)   /* L1 / R1: all, each group with rooms */
+{
+    int n = sm.sp->nseg + 1, g = mp->seg, i;
+    do g = (g + 1 + d + n + 1) % (n + 1) - 1; while (g >= 0 && mp->l.box[g][0] > mp->l.box[g][2]);
+    mp->seg = g;
+    if (g < 0) { int b[4] = { 0, 0, mp->l.w, mp->l.h }; fit(b); }
+    else {
+        fit(mp->l.box[g]);
+        if (mp->sel < 0 || grp_of(mp->sel) != g)   /* (the segment's start room, else its first) */
+            for (mp->sel = -1, i = 0; i < mp->l.n; i++)
+                if (grp_of(i) == g && (mp->sel < 0 || (g < sm.sp->nseg && code_of(i) == sm.sp->seg[g].from))) mp->sel = i;
+    }
+    CallSystemSe(0, 2);
+}
+
+/* the segment chooser in the tab row: its arrows at x - 14 and the right end */
+static const char* seg_label(char* b, int n)
+{
+    if (mp->seg < 0) return "ALL SEGMENTS";
+    if (mp->seg >= sm.sp->nseg) return "OTHER ROOMS";
+    tr_snprintf(b, (size_t)n, tr("SEGMENT %d"), mp->seg + 1);
+    return b;
+}
+static float seg_x(void) { char b[64]; return RX - 14 - pc_ui_text_w(seg_label(b, sizeof(b)), 0.5f); }
+
+static int door_at(float x, float y);
+
+static void map_input(unsigned int press, unsigned int rept, unsigned int ok, MouseTake* m)
+{
+    PAD_WRK* p = &Pad[CurrentPortId];
+    int in_area, i;
+    area();
+    in_area = m->x >= gx0() && m->x < gx1() && m->y >= GY0 && m->y < GY1;
+    /* the gamepad: the left stick moves the view, the right one and L2 / R2 zoom, the d-pad chooses */
+    if (p->x1 * p->x1 + p->y1 * p->y1 > 40 * 40) pan(-p->x1 / 12.0f, -p->y1 / 12.0f);
+    if ((pad_rstick[1] - 128) * (pad_rstick[1] - 128) > 40 * 40) zoom_at(1.0f - (pad_rstick[1] - 128) / 2400.0f, (gx0() + gx1()) / 2, (GY0 + GY1) / 2);
+    if (p->on & (BTN_L2 | BTN_R2)) zoom_at(p->on & BTN_R2 ? 1.04f : 1 / 1.04f, (gx0() + gx1()) / 2, (GY0 + GY1) / 2);
+    if (rept & BTN_UP) step(0, -1);
+    else if (rept & BTN_DOWN) step(0, 1);
+    else if (rept & BTN_LEFT) step(-1, 0);
+    else if (rept & BTN_RIGHT) step(1, 0);
+    else if (press & ok) target(mp->sel);
+    else if (press & (BTN_L1 | BTN_R1)) seg_step(press & BTN_L1 ? -1 : 1);
+    else if (press & BTN_TRI) set_view((sm.view + 1) % nviews());
+    else if (press & BTN_SELECT) { i = node_for(map_room(sm.here)); if (on_map(i)) { mp->sel = i; focus(i, mp->z < 0.85f ? 0.85f : 0); CallSystemSe(0, 2); } }
+    /* the mouse and touch: a drag moves the view, a click (a tap) chooses, on the chosen room routes; the wheel and a pinch zoom */
+    if (m->wheel && in_area) zoom_at(m->wheel > 0 ? 1.2f : 1 / 1.2f, m->x, m->y);
+    if (m->pinch) zoom_at(expf(m->pinch / 1024.0f), m->x, m->y);
+    if (m->left && in_area) { mp->held = 1; mp->hx = mp->lx = m->x; mp->hy = mp->ly = m->y; }
+    else if (m->left && (i = door_at(m->x, m->y)) >= 0) { i = mp->l.dn[i][1]; choose(i); focus(i, 0); }
+    else if (m->left && in(m->x, m->y, seg_x() - 26, TAB_Y - 4, RX + 6, TAB_Y + 18)) seg_step(m->x < seg_x() - 4 ? -1 : 1);
+    if (mp->held && (g_menu_mouse.held & 1)) {
+        if (mp->held == 1 && (m->x - mp->hx) * (m->x - mp->hx) + (m->y - mp->hy) * (m->y - mp->hy) > 36) mp->held = 2;
+        if (mp->held == 2) pan(m->x - mp->lx, m->y - mp->ly);
+        mp->lx = m->x; mp->ly = m->y;
+    } else if (mp->held) {
+        if (mp->held == 1 && (i = node_at(mp->hx, mp->hy)) >= 0) { if (i == mp->sel) target(i); else choose(i); }
+        mp->held = 0;
+    }
+}
+
+/* ---- drawing */
+static unsigned int dim(unsigned int c, int on) { return on ? c : (c & 0xFFFFFF) | ((c >> 24) / 4) << 24; }
+
+/* clipped to the graph's area: a rectangle; a line w thick (Liang-Barsky) */
+static void crect(float x0, float y0, float x1, float y1, unsigned int col)
+{
+    if (x0 < gx0()) x0 = gx0();
+    if (x1 > gx1()) x1 = gx1();
+    if (y0 < GY0) y0 = GY0;
+    if (y1 > GY1) y1 = GY1;
+    if (x0 < x1 && y0 < y1) pc_ui_rect(x0, y0, x1, y1, col, Z_UI);
+}
+static void cline(float x0, float y0, float x1, float y1, float w, unsigned int col)
+{
+    float t0 = 0, t1 = 1, dx = x1 - x0, dy = y1 - y0, pp[4] = { -dx, dx, -dy, dy }, q[4] = { x0 - gx0(), gx1() - x0, y0 - GY0, GY1 - y0 };
+    for (int i = 0; i < 4; i++) {
+        float t;
+        if (pp[i] == 0) { if (q[i] < 0) return; continue; }
+        t = q[i] / pp[i];
+        if (pp[i] < 0) { if (t > t1) return; if (t > t0) t0 = t; }
+        else { if (t < t0) return; if (t < t1) t1 = t; }
+    }
+    if ((t1 - t0) * (t1 - t0) * (dx * dx + dy * dy) > 0.25f) pc_ui_bar(x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy, w, col, Z_UI);
+}
+static int inside(float x0, float y0, float x1, float y1) { return x0 >= gx0() && x1 <= gx1() && y0 >= GY0 && y1 <= GY1; }
+
+/* where the line from node a's centre to node b's leaves b's box (a little out), 2D */
+static void edge_end(int a, int b, float* x, float* y)
+{
+    float ax = mp->l.x[a] + SP_NODE_W / 2.0f, ay = mp->l.y[a] + SP_NODE_H / 2.0f, bx = mp->l.x[b] + SP_NODE_W / 2.0f, by = mp->l.y[b] + SP_NODE_H / 2.0f;
+    float dx = ax - bx, dy = ay - by, tx = dx ? (SP_NODE_W / 2.0f + 6) / (dx < 0 ? -dx : dx) : 1e9f, ty = dy ? (SP_NODE_H / 2.0f + 6) / (dy < 0 ? -dy : dy) : 1e9f, t = tx < ty ? tx : ty;
+    if (t > 1) t = 1;
+    *x = scr_x(bx + dx * t); *y = scr_y(by + dy * t);
+}
+
+static int on_route(int a, int b)   /* nodes a and b joined by a door of the route */
+{
+    for (int k = 0; k < sm.npath; k++) {
+        const short* e = mp->l.dn[sm.path[k]];
+        if ((e[0] == a && e[1] == b) || (e[0] == b && e[1] == a)) return 1;
+    }
+    return 0;
+}
+static int route_node(int i)   /* a door of the route leads from or to node i */
+{
+    for (int k = 0; k < sm.npath; k++) if (mp->l.dn[sm.path[k]][0] == i || mp->l.dn[sm.path[k]][1] == i) return 1;
+    return 0;
+}
+
+static void draw_edges(void)
+{
+    const Spoiler* sp = sm.sp;
+    int d, a, b, k;
+    for (d = 0; d < sp->ndoor; d++) {
+        const SpDoor* e = &sp->door[d];
+        int back = 0, rt, on;
+        float x0, y0, x1, y1, w;
+        unsigned int col;
+        if ((a = mp->l.dn[d][0]) < 0 || (b = mp->l.dn[d][1]) < 0) continue;
+        for (k = 0; k < sp->ndoor && !back; k++)   /* a pair of rooms: one line (the first door's), an arrow when one-way */
+            if (sp->door[k].from == e->to && sp->door[k].to == e->from) back = k < d ? 2 : 1;
+        if (back == 2) continue;
+        rt = on_route(a, b); on = shown_grp(a);
+        col = dim(rt ? 0xFFFFE040 : 0xC0B8C8D8, on);
+        w = (rt ? 4.0f : 1.6f) * (mp->z < 0.5f ? 0.7f : 1.0f);
+        edge_end(b, a, &x0, &y0);
+        edge_end(a, b, &x1, &y1);
+        cline(x0, y0, x1, y1, w, col);
+        if (!back || one_way(e)) {   /* the arrow head at b */
+            float dx = x1 - x0, dy = y1 - y0, l = sqrtf(dx * dx + dy * dy), s = 7 + 9 * (mp->z > 1 ? 1 : mp->z);
+            if (l < 1 || !inside(x1 - s, y1 - s, x1 + s, y1 + s)) continue;
+            tri(x1, y1, dx / l, dy / l, s, col);
+        }
+        if (e->nneed && mp->z >= 0.6f && on) {   /* its keys at the middle (the side that asks for them) */
+            float sc = 0.3f * mp->z > 0.5f ? 0.5f : 0.3f * mp->z, kx = (x0 + x1) / 2, ky = (y0 + y1) / 2 - 12 * sc;
+            kx -= e->nneed * 34 * sc;
+            if (!inside(kx, ky, kx + e->nneed * 68 * sc, ky + 48 * sc)) continue;
+            for (k = 0; k < e->nneed; k++) {
+                pc_ui_rect(kx + 2 * sc, ky, kx + 66 * sc, ky + 48 * sc, 0xC0101418, Z_UI);
+                if (e->need[k] > 0 && e->need[k] < CHEAT_ITEMS) pc_item_icon((unsigned int)e->need[k] << 16, kx, ky, sc * 2, 0xFFFFFFFF, 1.0f);
+                kx += (e->need[k] > 0 && e->need[k] < CHEAT_ITEMS && (itemdata[e->need[k]].type & 0x100) ? 136 : 68) * sc;
+            }
+        }
+    }
+    /* a segment's end room to itself as the next segment's start: the one way from a segment into the next (orange) */
+    for (a = 0; a < mp->l.n; a++)
+        for (b = a + 1; b < mp->l.n; b++) {
+            float x0, y0, x1, y1;
+            int rt;
+            if (mp->l.room[a] != mp->l.room[b]) continue;
+            rt = route_node(a) && route_node(b);
+            edge_end(b, a, &x0, &y0);
+            edge_end(a, b, &x1, &y1);
+            cline(x0, y0, x1, y1, (rt ? 4.0f : 2.5f) * (mp->z < 0.5f ? 0.7f : 1.0f), dim(rt ? 0xFFFFE040 : 0xFFFF9040, shown_grp(a) || shown_grp(b)));
+        }
+}
+
+static void draw_node(int i)
+{
+    const Spoiler* sp = sm.sp;
+    float x0 = scr_x(mp->l.x[i]), y0 = scr_y(mp->l.y[i]), x1 = scr_x(mp->l.x[i] + SP_NODE_W), y1 = scr_y(mp->l.y[i] + SP_NODE_H), b, sc;
+    unsigned short code = code_of(i);
+    int on = shown_grp(i), here = code == map_room(sm.here), self = 0, k;
+    unsigned int fc = here ? 0xFF50F050 : code == sm.target ? 0xFFFF60D0 : route_node(i) ? 0xFFFFE040 : seg_cols[grp_of(i)];
+    char nb[96];
+    if (x1 < gx0() || x0 > gx1() || y0 > GY1 || y1 < GY0) return;
+    b = i == mp->sel || here || fc != seg_cols[grp_of(i)] ? 3.0f : 1.5f;
+    if (here && mp->z < 0.5f) crect(x0 - 9, y0 - 9, x1 + 9, y1 + 9, 0x9050F050);   /* (far out: a halo) */
+    if (i == mp->sel) crect(x0 - b - 3, y0 - b - 3, x1 + b + 3, y1 + b + 3, 0xFFFFFFFF);
+    crect(x0 - b, y0 - b, x1 + b, y1 + b, dim(fc, on));
+    crect(x0, y0, x1, y1, on ? 0xFF1C2028 : 0xFF0C0E12);
+    for (k = 0; k < sp->ndoor; k++) self += sp->door[k].from == code && (sp->door[k].flags & SPD_SELF);
+    if (self && mp->z >= 0.12f) {   /* doors that lead back into the room: a mark at its top right */
+        float s = 8 * (mp->z > 1 ? 1 : mp->z) + 4, mx = x1 + b + 2;
+        if (inside(mx, y0, mx + s, y0 + s)) {
+            pc_ui_rect(mx, y0, mx + s, y0 + s, dim(0xFFFF9040, on), Z_UI);
+            pc_ui_rect(mx + s * 0.3f, y0 + s * 0.3f, mx + s * 0.7f, y0 + s * 0.7f, 0xFF101010, Z_UI);
+        }
+    }
+    sc = 0.5f * mp->z;   /* its name inside, up to three lines, at the zoom's size (none when too small to read; shown while its lines are in the area) */
+    if (sc >= 0.22f) {
+        float pad = 5 * mp->z, w = x1 - x0 - 2 * pad, ty;
+        const char* nm = room_name(code, 0, nb, sizeof(nb));
+        if (sc > 1) sc = 1;
+        k = pc_ui_text_lines(w, nm, sc, 3);
+        ty = (y0 + y1) / 2 - k * 14 * sc * 1.05f - 2 * sc;
+        if (inside(x0, ty, x1, ty + k * 28 * sc * 1.05f))
+            pc_ui_text_wrap(x0 + pad, ty, w, nm, sc, dim(here ? 0xFF80FF80 : i == mp->sel ? 0xFFFFE080 : 0xFFE0E0E0, on), 3);
+    }
+}
+
+static void draw_groups(void)   /* each group's area and heading ("SEGMENT 2"), the one shown brighter */
+{
+    char b[64];
+    for (int g = 0; g <= sm.sp->nseg; g++) {
+        const int* bx = mp->l.box[g];
+        float x0 = scr_x(bx[0] - 40), y0 = scr_y(bx[1] - 40), sc = 0.5f * mp->z / 0.3f;
+        int on = mp->seg < 0 || mp->seg == g;
+        if (bx[0] > bx[2]) continue;
+        crect(x0, y0, scr_x(bx[2] + 40), scr_y(bx[3] + 40), on ? 0x30404858 : 0x18303038);
+        if (g < sm.sp->nseg) tr_snprintf(b, sizeof(b), tr("SEGMENT %d"), g + 1);
+        else snprintf(b, sizeof(b), "%s", tr("OTHER ROOMS"));
+        sc = sc < 0.45f ? 0.45f : sc > 0.8f ? 0.8f : sc;
+        if (inside(x0, y0 - 24 * sc - 4, x0 + pc_ui_text_w(b, sc), y0 - 2)) pc_ui_text(x0, y0 - 24 * sc - 4, b, sc, dim(seg_cols[g], on));
+    }
+}
+
+/* the chosen room's doors in the panel: n of them in columns from y, ROWS rows each */
+#define DROWS 4
+static float door_col_w(int n) { return (RX - LX + 6) / (float)(n > 2 * DROWS ? 3 : n > DROWS ? 2 : 1); }
+static int door_at(float x, float y)   /* the door row of the panel at x, y, -1 */
+{
+    int k = 0, n = 0, i, d;
+    float cw;
+    if (!mp || mp->sel < 0 || y < PANEL_Y + 26 || x < LX - 6) return -1;
+    for (d = 0; d < sm.sp->ndoor; d++) n += sm.sp->door[d].from == code_of(mp->sel);
+    cw = door_col_w(n);
+    i = (int)((x - LX + 6) / cw) * DROWS + (int)((y - PANEL_Y - 26) / 20);
+    if ((int)((y - PANEL_Y - 26) / 20) >= DROWS) return -1;
+    for (d = 0; d < sm.sp->ndoor; d++)
+        if (sm.sp->door[d].from == code_of(mp->sel) && k++ == i) return mp->l.dn[d][1] < 0 ? -1 : d;
+    return -1;
+}
+
+static void map_draw(void)
+{
+    const Spoiler* sp = sm.sp;
+    char b[TR_TEXT_MAX], nb[96];
+    float k;
+    int i, n = 0, r;
+    if (!mp) return;
+    k = 0.3f;   /* the view eases to its target */
+    mp->cx += (mp->tx - mp->cx) * k; mp->cy += (mp->ty - mp->cy) * k; mp->z += (mp->tz - mp->z) * k;
+    pc_ui_rect(gx0() - 6, GY0 - 22, gx1() + 6, PANEL_Y, 0xF0040508, Z_UI);   /* (the frozen world kept out of the graph) */
+    draw_groups();
+    draw_edges();
+    for (i = 0; i < mp->l.n; i++) if (i != mp->sel) draw_node(i);
+    if (on_map(mp->sel)) draw_node(mp->sel);   /* (on top) */
+    /* the strip over the graph: the route */
+    if (sm.target) {
+        const char* t = sm.npath < 0 ? "ROUTE: no way through the doors in the log" : sm.npath == 0 ? "ROUTE: you are there" : sm.npath == 1 ? "ROUTE: 1 door" : "ROUTE: %d doors";
+        tr_snprintf(b, sizeof(b), tr(t), sm.npath);
+        k = pc_ui_text_w(b, 0.42f);
+        pc_ui_text(LX, GY0 - 19, b, 0.42f, sm.npath < 0 ? 0xFFF0C060 : 0xFFFFE040);
+        text_fit(LX + k + 10, GY0 - 19, room_name(sm.target, 0, nb, sizeof(nb)), 0.42f, RX - LX - k - 10, 0xFFFF80E0);
+    } else text_fit(LX, GY0 - 19, "Confirm on a room: the shortest way there from your room", 0.42f, RX - LX, 0xFFA0A0A0);
+    /* the panel: the chosen room, its doors (all of them: a segment's end room has the next segment's too) */
+    pc_ui_rect(gx0() - 6, PANEL_Y, gx1() + 6, HELP_Y - 8, 0xF0080A10, Z_UI);
+    pc_ui_rect(gx0() - 6, PANEL_Y, gx1() + 6, PANEL_Y + 1, 0x80FFFFFF, Z_UI);
+    if (mp->sel < 0) return;
+    room_line(&sp->room[mp->l.room[mp->sel]], code_of(mp->sel) == map_room(sm.here), 0, LX + 2, PANEL_Y + 1);
+    for (i = 0; i < sp->ndoor; i++) n += sp->door[i].from == code_of(mp->sel);
+    if (!n) text_fit(LX + 8, PANEL_Y + 30, "No door of this room is in the spoiler log.", 0.45f, RX - LX, 0xFFA0A0A0);
+    for (i = 0, r = 0; i < sp->ndoor; i++)
+        if (sp->door[i].from == code_of(mp->sel) && r < 3 * DROWS) {
+            float cw = door_col_w(n);
+            door_line(&sp->door[i], LX - 6 + (r / DROWS) * cw, LX - 6 + (r / DROWS + 1) * cw - 8, PANEL_Y + 24 + (r % DROWS) * 20);
+            r++;
+        }
 }
 
 static void draw(void)
@@ -479,25 +1011,35 @@ static void draw(void)
         snprintf(b, sizeof(b), "%s   BioRand %.20s   %s %s", biorand_seed_text(), sm.sp->version, sm.sp->player, sm.sp->scenario);
         text_fit(RX - pc_ui_text_w(b, 0.42f) < 260 ? 260 : RX - pc_ui_text_w(b, 0.42f), 20, b, 0.42f, RX - 260, 0xFF909090);
     }
-    for (int t = 0; t < 2; t++) {
-        const char* s = t == 0 ? "BY AREA" : sm.sp && !spoiler_has_doors(sm.sp) ? "BY PART" : "BY SEGMENT";
+    for (int t = 0; t < nviews(); t++) {
+        const char* s = t == 0 ? "BY AREA" : t == V_MAP ? "DOOR MAP" : sm.sp && !spoiler_has_doors(sm.sp) ? "BY PART" : "BY SEGMENT";
         unsigned int col = sm.view == t ? 0xFFFFFFFF : 0xFF808080;
-        pc_ui_text(tab_x(t), TAB_Y, s, 0.55f, col);
-        if (sm.view == t) pc_ui_rect(tab_x(t), TAB_Y + 18, tab_x(t) + pc_ui_text_w(s, 0.55f), TAB_Y + 20, 0xFFFFE080, Z_UI);
+        float w = pc_ui_text_w(s, 0.55f), max = tab_w() - 14;
+        text_fit(tab_x(t), TAB_Y, s, 0.55f, max, col);
+        if (sm.view == t) pc_ui_rect(tab_x(t), TAB_Y + 18, tab_x(t) + (w < max ? w : max), TAB_Y + 20, 0xFFFFE080, Z_UI);
     }
-    {   /* the key items toggle: a box, filled when on */
+    if (sm.view != V_MAP) {   /* the key items toggle: a box, filled when on */
         float x = keys_x();
         pc_ui_rect(x, TAB_Y + 3, x + 12, TAB_Y + 15, sm.keys ? 0xFFFFE060 : 0xFF404850, Z_UI);
         pc_ui_text(x + 18, TAB_Y + 1, "KEY ITEMS ONLY", 0.5f, sm.keys ? 0xFFFFE060 : 0xFFA0A0A0);
+    } else if (mp && sm.state == SPOILER_OK) {   /* the segment shown: arrows either side (L1 / R1) */
+        float x = seg_x();
+        unsigned int col = mp->seg < 0 ? 0xFFFFFFFF : seg_cols[mp->seg];
+        tri(x - 22, TAB_Y + 9, -1, 0, 8, 0xFFFFE080);
+        pc_ui_text(x, TAB_Y + 1, seg_label(b, sizeof(b)), 0.5f, col);
+        tri(RX + 8, TAB_Y + 9, 1, 0, 8, 0xFFFFE080);
     }
     pc_ui_rect(LX - 6, LIST_Y - 6, RX + 14, LIST_Y - 5, 0x80FFFFFF, Z_UI);
-    {   /* the list; scrolled into a group, its heading stays pinned at the top */
+    if (sm.view == V_MAP && sm.state == SPOILER_OK) map_draw();
+    else {   /* the list; scrolled into a group, its heading stays pinned at the top */
         int h = sm.top, slot = 0;
         while (h >= 0 && !head(rows[h].kind)) h--;
         if (h >= 0 && h != sm.top && sm.n) { draw_row(h, LIST_Y); slot = 1; }
-        for (i = sm.top; i < sm.n && slot < VIS; i++, slot++) draw_row(i, LIST_Y + slot * RH);
+        for (i = sm.top; i < sm.n && slot < VIS; i++, slot++) {
+            draw_row(i, LIST_Y + slot * RH);
+        }
     }
-    if (sm.n > VIS) {   /* the scroll bar: the page's share of the list, where it is */
+    if (sm.n > VIS && sm.view != V_MAP) {   /* the scroll bar: the page's share of the list, where it is */
         float y0 = LIST_Y, h = VIS * RH - 2, th = h * VIS / sm.n, ty;
         if (th < 12) th = 12;
         ty = y0 + (h - th) * sm.top / max_top();
@@ -505,7 +1047,8 @@ static void draw(void)
         pc_ui_rect(RX + 8, ty, RX + 13, ty + th, 0xC0FFFFFF, Z_UI);
     }
     pc_ui_rect(LX - 6, HELP_Y - 8, RX + 14, HELP_Y - 7, 0x80FFFFFF, Z_UI);
-    text_fit(LX, HELP_Y, "Up/Down: scroll  L1/R1: groups  Triangle: view  Square: key items  Select: this room", 0.4f, close_x() - LX - 16, 0xFFA0A0A0);
+    text_fit(LX, HELP_Y, sm.view != V_MAP ? "Up/Down: scroll  L1/R1: groups  Triangle: view  Square: key items  Select: this room" :
+             "Stick: move  L2/R2: zoom  D-pad: choose  Confirm: route  L1/R1: segment  Select: you  Triangle: view", 0.4f, close_x() - LX - 16, 0xFFA0A0A0);
     pc_ui_text(close_x(), HELP_Y - 2, "CLOSE", 0.5f, 0xFFFFFFFF);
 }
 

@@ -15,12 +15,15 @@
 #   water  1/13, its water surface (bhObj005: the VU0 WAVE programs), walking; 1200 frames, enhanced
 #   tour   14 rooms of every stage, 140 game frames each, walking (texture and effect variety: the CPU strips, scissor,
 #          point projection); 2500 frames, vanilla
+#   pipes  the pipe corridor 9/10, its four cameras (warps): ~330 groups of an alpha-tested, blended mesh (gs_flush's two-pass
+#          runs); 1100 frames, enhanced
 #   spawn  RECVX_SPAWN of four enemy types (Cerberus, Hunter, Bandersnatch, Bat) between 0/6 and 0/7, six room
 #          changes: the spawned types' textures uploaded and released with the rooms; also compares each room arrival's
 #          "texture entries and heap free" (64-bit: texture lists kept by copy keep their PC_SLOT cells); 2300 frames, vanilla
 # Env: SCENARIOS (default the first four), EVERY (default 10), MAX_SECS per run (default 900), ENV (extra environment for both, e.g.
 #      "RECVX_NATIVE3D=0", "RECVX_GLES=1"; ENV_A / ENV_B for one), ARGS (extra arguments for both), MENU legacy (default) or new,
-#      INI (extra recvx.ini settings for both, e.g. "anti_aliasing=2 dithering=2").
+#      INI (extra recvx.ini settings for both, e.g. "anti_aliasing=2 dithering=2"), ISO_B (side b's disc image: another
+#      image of the same disc, e.g. its CHD; BIN_A and BIN_B may then be the same build).
 # OUTDIR must not exist (nothing is deleted). Never commit it: it holds pictures and sound of the game.
 set -u
 A=$(realpath "$1"); B=$(realpath "$2"); OUT=$(realpath -m "$3")
@@ -35,15 +38,15 @@ fi
 WALK="400:up,520:up+right,560:up,640:up+circle,760:left,800:up+circle,900:down,960:-,1000:r1,1020:r1+cross,1024:r1,1040:r1+cross,1044:r1,1060:-,1100:up+left,1200:up,1300:-"
 
 run() { # BIN DIR LAST MODE INPUT [env...]
-  local bin=$1 d=$2 last=$3 mode=$4 in=$5 extra skip=RECVX_SKIP_MOVIES=1; shift 5
+  local bin=$1 d=$2 last=$3 mode=$4 in=$5 extra disc skip=RECVX_SKIP_MOVIES=1; shift 5
   [ -n "${movies:-}" ] && skip=
-  [ "$d" = "${d%-a}" ] && extra=${ENV_B:-} || extra=${ENV_A:-}
+  [ "$d" = "${d%-a}" ] && extra=${ENV_B:-} disc=${ISO_B:-$ISO} || extra=${ENV_A:-} disc=$ISO
   mkdir -p "$d/save" "$d/frames" "$d/mods"
   { echo "show_fps = 0"; echo "difficulty_select = 0"; echo "fixed_cam_version = 1"; echo "fixed_cam_controls = 1"; printf "%s\n" ${INI:-}; } > "$d/save/recvx.ini"
   env SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy $skip RECVX_UPDATE_CHECK=0 RECVX_MODS="$d/mods" \
     RECVX_INPUT="$in" RECVX_INTERP_T=0.5 RECVX_STREAM_HASH="$d/stream.txt" RECVX_AUDIO_DUMP="$d/audio.raw" \
     RECVX_DUMP_FRAMES="$d/frames" RECVX_DUMP_EVERY=$EVERY RECVX_DUMP_FROM=300 RECVX_EXIT_FRAME=$((last + 10)) "$@" ${ENV:-} $extra \
-    timeout -s KILL "$MAX_SECS" "$bin" "$ISO" --skip-intro --size 640x480 --"$mode" --save-dir "$d/save" $MARG ${ARGS:-} > "$d/log.txt" 2>&1
+    timeout -s KILL "$MAX_SECS" "$bin" "$disc" --skip-intro --size 640x480 --"$mode" --save-dir "$d/save" $MARG ${ARGS:-} > "$d/log.txt" 2>&1
   rm -f "$d"/frames/rt*.bmp "$d"/frames/win_*.bmp
   for f in "$d"/frames/*.bmp; do [ -e "$f" ] || continue; n=${f##*_}; n=${n%.bmp}; [ $((10#$n)) -gt "$last" ] && rm -f "$f"; done   # (the exit races the last dumps)
   [ -f "$d/frames/$(printf frame_%05d.bmp "$last")" ] || { echo "$d: did not reach frame $last"; touch "$d/MISSING"; }
@@ -57,6 +60,7 @@ scenario() { # NAME BIN SIDE
   fx)    run "$2" "$d" 1200 enhanced "$NG,400:up,460:right,500:-,700:down,760:-" RECVX_TELEPORT=1:0:3:0 RECVX_EFFECT=500:110:0:1 ;;
   movie) movies=1 run "$2" "$d" 1500 vanilla "$NG" ;;
   water) run "$2" "$d" 1200 enhanced "$NG,400:up,520:up+right,600:-,700:down,800:left,900:-" RECVX_TELEPORT=1:1:13:0 ;;
+  pipes) run "$2" "$d" 1100 enhanced "$NG" RECVX_TELEPORT=1:9:10:0 RECVX_WARP=9:10:75:9.5:115:32768,9:10:180:35:80.5:32768,9:10:285:80.5:69.5:32768,9:10:390:81:24:32768 ;;
   spawn) run "$2" "$d" 2300 vanilla "$NG" RECVX_TELEPORT=1:0:6:0,300:0:7:0,300:0:6:0,300:0:7:0,300:0:6:0,300:0:7:0,300:0:6:0 RECVX_SPAWN=450:4,750:5,1050:9,1350:7,1650:4,1950:5 ;;
   tour)  run "$2" "$d" 2500 vanilla "$NG,340:up,380:up+left,405:up,435:-,490:up,530:up+left,555:up,585:-,640:up,680:up+left,705:up,735:-,790:up,830:up+left,855:up,885:-,940:up,980:up+left,1005:up,1035:-,1090:up,1130:up+left,1155:up,1185:-,1240:up,1280:up+left,1305:up,1335:-,1390:up,1430:up+left,1455:up,1485:-,1540:up,1580:up+left,1605:up,1635:-,1690:up,1730:up+left,1755:up,1785:-,1840:up,1880:up+left,1905:up,1935:-,1990:up,2030:up+left,2055:up,2085:-,2140:up,2180:up+left,2205:up,2235:-,2290:up,2330:up+left,2355:up,2385:-" RECVX_TELEPORT=1:0:11:0,140:1:2:0,140:1:13:0,140:2:1:0,140:3:6:0,140:3:19:0,140:4:1:0,140:6:5:0,140:6:9:0,140:7:10:0,140:7:23:0,140:9:5:0,140:9:13:0,140:9:16:0 ;;
   esac

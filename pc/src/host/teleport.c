@@ -8,10 +8,12 @@
    image, at the first tp_count() (about 600 MB packed: a few seconds); the table is published
    whole and read-only after that, so any thread may read it.
    Names: the save menu's room name from the game's messages (g_cheat.rooms, by RoomNameSwitch),
-   else a label of ours, else "Room n (RM_SRRC)"; a mods-only room is "Custom room RM_SRRC" or
+   else a label of ours, else "Room n (RM_SRRC)" (the spoiler log: ours first, tp_place_full, as the save menu's
+   names are short ones); a mods-only room is "Custom room RM_SRRC" or
    the name tag in its header (usrname, when it is not the tools' or retail's own tag). */
 #include "../ps2_platform.h"
 #include "../audio/audio.h"
+#include "../import/chd.h"
 #include "cheat.h"
 #include "biorand.h"
 #include "cast.h"
@@ -117,6 +119,20 @@ static const struct { int stg, rom; const char* name; } labels[] = {
     { 9, 31, "Antarctic Base: Self-destruct terminal" }, { 9, 32, "Antarctic Base: Mansion hall (Alexia battle)" },
     { 9, 34, "Cutscene: Wesker and Claire (1)" }, { 9, 35, "Cutscene: Wesker and Claire (2)" },
     { 9, 36, "Cutscene: Wesker and Claire (3)" }, { 9, 37, "Cutscene: Chris fights Wesker" },
+};
+/* ours for the 18 rooms the save menu names (RoomNameSwitch), whose names are its short ones ("T Facility: DR",
+   "Ant. Base: CR", "Prison: Obs. R"): the spoiler log shows these (tp_place_full); the teleport lists keep the game's.
+   From the abbreviation where it is plain (DR the diorama room, Obs. R the observation room, SR a save room, Elev.,
+   T.P. the transport plane), else from a look at the room, as the labels above */
+static const struct { int stg, rom; const char* name; } full[] = {
+    { 0, 1, "Prison: Save room (front)" }, { 0, 4, "Prison: Observation room" }, { 1, 8, "Palace: Save room" },
+    { 2, 7, "Residence: Library (save room)" }, { 3, 4, "Military Training Facility: Diorama room" },
+    { 3, 11, "Military Training Facility: Rest room (save room)" }, { 4, 4, "Airport: Elevator" },
+    { 5, 0, "Transport plane: Cockpit" }, { 6, 0, "Antarctic Base: Transport plane crash site" },
+    { 6, 4, "Antarctic Base: Office (save room)" }, { 7, 2, "Military Training Facility: Diorama room" },
+    { 7, 9, "Military Training Facility: Save room (island painting)" }, { 7, 22, "Military Training Facility: Underground save room" },
+    { 7, 24, "Military Training Facility: Cave (Chris's start)" }, { 8, 4, "Airport: Elevator" },
+    { 9, 4, "Antarctic Base: Office (save room)" }, { 9, 14, "Antarctic Base: Save room" }, { 9, 21, "Antarctic Base: Library (save room)" },
 };
 /* ours, after the save menu's area names; stages 7..9 are Chris's half of the game */
 static const char* const stages[10] = {
@@ -272,9 +288,9 @@ static long room_read(const File* f, FILE* iso, unsigned char** in, long* pcap, 
         char path[1100];
         mod_path(f, path, sizeof(path));
         if ((h = pc_fopen(path, "rb"))) { fseek(h, 0, SEEK_END); size = (uint32_t)ftell(h); fseek(h, 0, SEEK_SET); }
-    } else if (adx_afs_locate(17, f->disc, &lsn, &size) && !fseeko(iso, (off_t)lsn * 2048, SEEK_SET)) h = iso;
+    } else if (adx_afs_locate(17, f->disc, &lsn, &size)) h = iso;   /* (the disc: an ISO or a CHD, chd.h) */
     if (h && size > (uint32_t)*pcap) { unsigned char* p = realloc(*in, size); if (p) { *in = p; *pcap = size; } }
-    if (h && size <= (uint32_t)*pcap && fread(*in, 1, size, h) == size) n = size;
+    if (h && size <= (uint32_t)*pcap && (h == iso ? pc_disc_read(iso, (int64_t)lsn * 2048, *in, size) : fread(*in, 1, size, h) == size)) n = size;
     if (h && h != iso) fclose(h);
     if (n >= 0 && head && *cap >= 0x400 && pc_prs_decode_head(*in, (uint32_t)n, *out, 0x400) >= 0x24) {
         uint32_t e = pc_rd32(*out + 0x20);
@@ -290,15 +306,16 @@ static int SDLCALL scan(void* ud)
 {
     Uint64 t0 = SDL_GetTicks();
     File* f = calloc(MAX_FILES, sizeof(File));
-    FILE* iso = pc_fopen(g_config.iso_path, "rb");
+    char why[160];
+    FILE* iso = pc_disc_open(g_config.iso_path, why, sizeof(why));
     int nf = 0, nmod = 0, ent = 0, named = 0, bad = 0, i, key;
     long cap = 16 << 20, pcap = 4 << 20;
     unsigned char *out = malloc(cap), *in = malloc(pcap);
     (void)ud;
     if (!f || !out || !in || !iso || !(rows = calloc(1000, sizeof(Row)))) {
-        host_log("teleport: cannot read the room list (%s)\n", iso ? "out of memory" : "disc image");
+        host_log("teleport: cannot read the room list (%s)\n", iso ? "out of memory" : why);
         __atomic_store_n(&state, 3, __ATOMIC_RELEASE);
-        if (iso) fclose(iso);
+        pc_disc_close(iso);
         free(f); free(out); free(in);
         return 0;
     }
@@ -335,7 +352,7 @@ static int SDLCALL scan(void* ud)
                  "%d numbered; %d entries, %d labelled with the door they come from (%u ms)\n", nrows, 205, nmod, bad, named, own, custom,
                  nrows - named - own - custom, npos, ent, (unsigned)(SDL_GetTicks() - t0));
     }
-    fclose(iso);
+    pc_disc_close(iso);
     free(f); free(out); free(in);
     if (g_dev_tools) devcat_scan_done();
     __atomic_store_n(&state, 2, __ATOMIC_RELEASE);
@@ -405,7 +422,8 @@ static void voices_log(const char* how, Uint64 t0)
 int room_each_of(int br, int only, void (*fn)(int room, const unsigned char* d, int n, void* ud), void* ud, int head)
 {
     File* f = calloc(MAX_FILES, sizeof(File));
-    FILE* iso = pc_fopen(g_config.iso_path, "rb");
+    char why[160];
+    FILE* iso = pc_disc_open(g_config.iso_path, why, sizeof(why));
     long cap = 16 << 20, pcap = 4 << 20, m;
     unsigned char *out = malloc(cap), *in = malloc(pcap);
     int nf, nmod, i, n = -1;
@@ -415,7 +433,7 @@ int room_each_of(int br, int only, void (*fn)(int room, const unsigned char* d, 
                 fn(atoi(f[i].name + 3), out, (int)m, ud);
                 n++;
             }
-    if (iso) fclose(iso);
+    pc_disc_close(iso);
     free(f); free(out); free(in);
     return n;
 }
@@ -425,7 +443,8 @@ static int SDLCALL vscan(void* ud)
 {
     Uint64 t0 = SDL_GetTicks();
     File* f = calloc(MAX_FILES, sizeof(File));
-    FILE* iso = pc_fopen(g_config.iso_path, "rb");
+    char why[160];
+    FILE* iso = pc_disc_open(g_config.iso_path, why, sizeof(why));
     long cap = 16 << 20, pcap = 4 << 20, m;
     unsigned char *out = malloc(cap), *in = malloc(pcap);
     unsigned key = (unsigned)(uintptr_t)ud;
@@ -447,10 +466,10 @@ static int SDLCALL vscan(void* ud)
             free(d);
         }
     } else {
-        host_log("voices: cannot read the room files (%s)\n", iso ? "out of memory" : "disc image");
+        host_log("voices: cannot read the room files (%s)\n", iso ? "out of memory" : why);
         vkey = 0;
     }
-    if (iso) fclose(iso);
+    pc_disc_close(iso);
     free(f); free(out); free(in);
     __atomic_store_n(&vbusy, 0, __ATOMIC_RELEASE);
     return 0;
@@ -540,6 +559,12 @@ const char* tp_place_name(int stg, int rom)
     if (k && k < SDL_arraysize(g_cheat.rooms) && g_cheat.rooms[k][0]) return g_cheat.rooms[k];
     for (int j = 0; j < (int)SDL_arraysize(labels); j++) if (labels[j].stg == stg && labels[j].rom == rom) return labels[j].name;
     return NULL;
+}
+
+const char* tp_place_full(int stg, int rom)
+{
+    for (int j = 0; j < (int)SDL_arraysize(full); j++) if (full[j].stg == stg && full[j].rom == rom) return full[j].name;
+    return tp_place_name(stg, rom);
 }
 
 const char* tp_room_name(int i, int with_file, char* b, int n)

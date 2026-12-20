@@ -80,7 +80,7 @@ _Static_assert(sizeof(alias) + sizeof(pending) + sizeof(int) <= NTEX_STATE_SIZE,
 
 #define NTEX_BYTES_MAX (256u << 20)
 #define MAX_NTEX 4096
-typedef struct { uint32_t id; uint64_t key, texa; uint32_t pal; GLuint tex; int w, h, amax; uint64_t last; int used; } NTex;
+typedef struct { uint32_t id; uint64_t key, texa; uint32_t pal; GLuint tex; int w, h, amax, amin; uint64_t last; int used; } NTex;
 static NTex ntex[MAX_NTEX];
 static uint64_t use_clock, ntex_bytes;
 
@@ -311,6 +311,9 @@ void ntex_bind(uint32_t id, uint32_t tbp, uint32_t cbp)
     Alias* a = NULL;
     uint32_t page0 = tbp / 32, page1;
     if (!d) return;
+    gs_why = GS_WHY_TEXBIND;
+    for (int i = 0; i < MAX_ALIAS; i++)   /* (RECVX_BATCH_CENSUS: the slot holds this texture already) */
+        if (alias[i].used && alias[i].tbp == tbp) { if (alias[i].id == id && alias[i].cbp == cbp) gs_why = GS_WHY_TEXBIND_SAME; break; }
     gs_flush();   /* batched draws resolve their texture when flushed: before the slot changes */
     if (gs_replaying) {   /* textures come from the executed frame: the slot only, no GS memory writes */
         for (int i = 0; i < MAX_ALIAS; i++) if (alias[i].used && alias[i].tbp == tbp) { a = &alias[i]; break; }
@@ -421,14 +424,13 @@ void ntex_mips(unsigned int tex, const uint32_t* px, int w, int h, int stride)
     if (levels) glGenerateMipmap(GL_TEXTURE_2D);
 }
 
-static GLuint decode(const Def* d, uint64_t tex0, uint64_t texa, int* w, int* h, int* amax)
+static GLuint decode(const Def* d, uint64_t tex0, uint64_t texa, int* w, int* h, int* amax, int* amin)
 {
     uint32_t tw = (tex0 >> 26) & 0xF, th = (tex0 >> 30) & 0xF;
     uint32_t W = 1u << (tw > 10 ? 10 : tw), H = 1u << (th > 10 ? 10 : th);
     uint32_t* px = malloc((size_t)W * H * 4);
     GLuint t;
-    if (!px) return 0;
-    gs_mem_scratch_begin();
+    if (!px || !gs_mem_scratch_begin()) { free(px); return 0; }
     run_ops(d, d->clut_end, d->nop, d->tbp, d->cbp);
     gs_decode_texture((tex0 & ~0x3FFFull) | d->tbp, texa, W, H, px);
     gs_mem_scratch_end();
@@ -447,8 +449,13 @@ static GLuint decode(const Def* d, uint64_t tex0, uint64_t texa, int* w, int* h,
             if ((fp = fopen(path, "wb"))) { fwrite(&W, 4, 1, fp); fwrite(&H, 4, 1, fp); fwrite(px, 4, (size_t)W * H, fp); fclose(fp); }
         }
     }
-    *amax = 0;
-    for (size_t i = 0; i < (size_t)W * H; i++) if ((int)(px[i] >> 24) > *amax) *amax = (int)(px[i] >> 24);
+    gs_alpha_note(t, px, (int)W, (int)H);
+    *amax = 0; *amin = 255;
+    for (size_t i = 0; i < (size_t)W * H; i++) {
+        int a = (int)(px[i] >> 24);
+        if (a > *amax) *amax = a;
+        if (a < *amin) *amin = a;
+    }
     free(px);
     *w = (int)W; *h = (int)H;
     return t;
@@ -478,7 +485,7 @@ void ntex_gl_restored(void)
     }
 }
 
-int ntex_lookup(uint64_t tex0, uint64_t texa, unsigned int* out_tex, int* out_w, int* out_h, int* out_amax)
+int ntex_lookup(uint64_t tex0, uint64_t texa, unsigned int* out_tex, int* out_w, int* out_h, int* out_amax, int* out_amin)
 {
     uint32_t tbp = tex0 & 0x3FFF, psm = (tex0 >> 20) & 0x3F, pal;
     const Alias* a = NULL;
@@ -489,7 +496,7 @@ int ntex_lookup(uint64_t tex0, uint64_t texa, unsigned int* out_tex, int* out_w,
     if (!a || !(d = def_find(a->id))) return 0;   /* (a replay can see a slot whose definition is gone; its image is in GS memory) */
     if (d->capture) {   /* rendered pixels: sampled as CT32 (what StoreImage + upload give) */
         if (psm != PSMCT32 && psm != PSMCT24) { TRACE("ntex: capture %u sampled as psm %u\n", a->id, psm); return 0; }
-        *out_tex = d->capture; *out_w = d->cw; *out_h = d->ch; *out_amax = 255;
+        *out_tex = d->capture; *out_w = d->cw; *out_h = d->ch; *out_amax = 255; *out_amin = 0;
         return 2;
     }
     pal = palette_hash(tex0, texa);
@@ -497,7 +504,7 @@ int ntex_lookup(uint64_t tex0, uint64_t texa, unsigned int* out_tex, int* out_w,
     for (int i = 0; i < MAX_NTEX; i++) {
         NTex* t = &ntex[i];
         if (t->used && t->id == a->id && t->key == key && t->pal == pal && (psm != PSMCT16 && psm != PSMCT24 ? 1 : t->texa == texa)) {
-            t->last = use_clock; *out_tex = t->tex; *out_w = t->w; *out_h = t->h; *out_amax = t->amax; return 1;
+            t->last = use_clock; *out_tex = t->tex; *out_w = t->w; *out_h = t->h; *out_amax = t->amax; *out_amin = t->amin; return 1;
         }
     }
     for (int i = 0; i < MAX_NTEX; i++) if (!ntex[i].used) { e = &ntex[i]; break; }
@@ -510,7 +517,7 @@ int ntex_lookup(uint64_t tex0, uint64_t texa, unsigned int* out_tex, int* out_w,
         o->used = 0;
         if (!e) e = o;
     }
-    e->tex = decode(d, tex0, texa, &e->w, &e->h, &e->amax);
+    e->tex = decode(d, tex0, texa, &e->w, &e->h, &e->amax, &e->amin);
     if (!e->tex) return 0;
     if (hdpack_active()) {   /* the PCSX2 key hashes GS memory as the GS would sample it */
         uint32_t tw = (tex0 >> 26) & 0xF, th = (tex0 >> 30) & 0xF;
@@ -520,6 +527,6 @@ int ntex_lookup(uint64_t tex0, uint64_t texa, unsigned int* out_tex, int* out_w,
     }
     e->used = 1; e->id = a->id; e->key = key; e->texa = texa; e->pal = pal; e->last = use_clock;
     ntex_bytes += (uint64_t)e->w * e->h * 4;
-    *out_tex = e->tex; *out_w = e->w; *out_h = e->h; *out_amax = e->amax;
+    *out_tex = e->tex; *out_w = e->w; *out_h = e->h; *out_amax = e->amax; *out_amin = e->amin;
     return 1;
 }

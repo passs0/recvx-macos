@@ -64,6 +64,22 @@ Pose rx, tx, echo_ring[256];
 static PoseExt rx_ext, tx_ext;
 extern int cast_n;                      /* actor_glue.c: cutscene cast records drawn as other models */
 unsigned coop_partner_import_id(void) { return coop_on && have_rx ? rx_ext.imp_id : 0; }   /* (cast_glue.c) */
+/* (protocol 64) the partner's look when it is an imported model we have too (PoseExt.look, its key: the same whatever
+   order each player imported its games in): its index in our list, else -1 (the partner shows as the character played).
+   Looked up again when the key or our list changes */
+int coop_partner_look(void)
+{
+    static unsigned key, ids;
+    static int k = -1;
+    unsigned id = cast_import_id();
+    if (!coop_on || !have_rx || !rx_ext.look) return -1;
+    if (rx_ext.look != key || id != ids) {
+        key = rx_ext.look; ids = id; k = emodel_import_find(key);
+        if (k >= 0) host_log("coop: the partner's look: our import %d (%s)\n", k, actor_imports[k].name);
+        else host_log("coop: the partner's look is an import we do not have (or its game is unchecked here): shown as the character played\n");
+    }
+    return k;
+}
 int coop_partner_ply(void) { return coop_on && have_rx && rx.mfile >= 0 ? rx.mfile & 3 : -1; }   /* (cast_glue.c) the character the partner plays, -1 */
 unsigned int frame_no, rx_at, join_at, join_frame, join_hinted;
 /* ping: the partner's clock in the first datagram of its newest frame here and when that arrived
@@ -294,6 +310,10 @@ static uint8_t my_plat(void)
     return (uint8_t)((test_android() ? COOP_OS_ANDROID : os) | arch << 4);
 }
 static int can_generate(void) { return BIORAND_GENERATES && !test_android(); }
+int hubc_input(const NetAddr* from, const uint8_t* b, int n);   /* net/hub_client.h: the co-op hub's datagrams on our socket */
+int coop_hub_plat(void) { return my_plat(); }   /* (hub_glue.c: who we are on the hub, as in co-op) */
+int coop_hub_caps(void) { return can_generate() ? COOP_CAP_BIORAND_GEN : 0; }
+void coop_hub_opts(uint32_t* o, uint32_t* o2) { *o = coop_on && is_host ? tx.opts : 0; *o2 = coop_on && is_host ? tx.opts2 : 0; }   /* (setup_glue.c setup_hub) */
 
 static unsigned int* flag_block(void) { return sys->ev_flg; }
 int in_session_game(void) { return (sys->tk_flg & 0x80) && !(sys->ss_flg & 0x400000); }   /* game task, not the attract demo */
@@ -305,6 +325,7 @@ int coop_session_game(void) { return g_coop.state != COOP_OFF && sys && in_sessi
    pad 2), so both start from the same point with what each had there. EV_OWN's tid names the last game state the guest
    got: the guest's items from before a shared continue reached it are not taken as its current ones. */
 static unsigned char own_done[COOP_OWN_SIZE], retry_own[COOP_OWN_SIZE];   /* host: the guest's items now; at our continue point */
+static unsigned char own_in[COOP_OWN_SIZE];   /* host: the guest's items as its EV_OWN chunks came */
 static int own_done_ok, retry_ok;
 static int go_was, go_cont, go_want, go_seen, go_held;   /* our game over ran; it ended in CONTINUE (host); the partner's
                                                             started ours; its PF_GAME_OVER; we wait for the host's choice */
@@ -324,6 +345,7 @@ static void session_reset(void)
     defer_n = 0;
     own_live = own_sent_ok = 0;
     own_done_ok = retry_ok = go_want = go_seen = 0; cont_tid = 0;   /* a new partner session: its items come again */
+    memset(own_in, 0, sizeof(own_in));   /* (all of them first) no chunk of the last session's items ends up in this one's record */
     in_last = 0; coop_ring_reset(&ring); blob_end = 0; snaps_reset();
     if (bufs) memset(bufs->rb, 0, sizeof(bufs->rb));
     if (bufs) { coop_snaptx_reset(stx); coop_snaprx_reset(srx); }   /* (protocol 45) the bases were the old session's */
@@ -426,6 +448,8 @@ int pc_manual_in_bag(void)
 /* system.c bhSysCallMonitor: the host's new game has its items (AllItemInit); the guest's: own_restore */
 void pc_quick_start(void)
 {
+    if (hub_new_game()) return;   /* the co-op hub's game: its room, no BioRand, no co-op rules (hub_glue.c) */
+    { int bench_new_game(void); if (bench_new_game()) return; }   /* the in-game benchmark's: the same (bench_glue.c) */
     pc_biorand_stamp();   /* the new game's BioRand state into the save words (biorand_glue.c) */
     pc_biorand_appear_new();   /* and "Randomize Played as" */
     if (coop_on && is_host && rule(OPT_QUICK_START)) quick_start();
@@ -686,7 +710,6 @@ static int title_seen = 1;              /* we were at the title: the next game t
 static unsigned char id_pid[16], id_tag[16], crash_pid[16];   /* host: the partner session's player id and tag; a partner gone without a goodbye */
 static int id_ok, id_rejoin, crash_ok, rec_done;
 static char id_name[COOP_NAME_MAX];
-static unsigned char own_in[COOP_OWN_SIZE];   /* host: the guest's items as its EV_OWN chunks came */
 static unsigned char own_sent[COOP_OWN_SIZE], my_tag[16];   /* guest: what went to the host; our rejoin tag for this session */
 static unsigned int own_sent_at;
 static int items_applied = 99;          /* guest: the g_coop.items coop_items_apply used */
@@ -750,7 +773,9 @@ static void partner_gone(int bye)
 {
     if (id_ok && !bye && !zero16(id_pid)) { memcpy(crash_pid, id_pid, 16); crash_ok = 1; }
     id_ok = id_rejoin = rec_done = 0;
-    memset(own_in, 0, sizeof(own_in));   /* no chunk of this partner's items can end up in the next one's record */
+    /* own_in stays: a partner that timed out can come back in the same session (its datagrams again, the same sid: no
+       session_reset), and it sends only the chunks that change - before, they went into a cleared copy and its record
+       became the rest zeros (an empty inventory, item box, health) when the host saved. A new session clears it. */
     owned_drop();
     escrow_home();
 }
@@ -4617,6 +4642,7 @@ static void receive(void)
         uint64_t arr = net_rx_us();
         count++;
         bytes += n;
+        if (hubc_input(&from, buf, n)) continue;   /* the co-op hub's (one socket; HUB.md 5.1: listed games, handoffs) */
         if (rdv_active()) {   /* server messages, punches, relayed/encrypted game datagrams (from becomes rdv_peer) */
             int k = rdv_input(&from, buf, n, sizeof(buf));
             if (k < 0) continue;
@@ -4835,7 +4861,10 @@ static void publish(void)
                  coop_arch_name(rx_ext.plat), rx_ext.caps & COOP_CAP_BIORAND_GEN ? "" : " (cannot generate BioRand packs)");
     g_coop.peer_plat = have_rx ? rx_ext.plat : 0;
     g_coop.peer_caps = have_rx ? rx_ext.caps : 0;
-    g_coop.peer_lchr = rx_ext.lchr;
+    {   /* (an import we have too: as its index here, the lobby shows it) */
+        int k = coop_partner_look();
+        g_coop.peer_lchr = k >= 0 ? COOP_CHR_IMPORT + k : rx_ext.lchr;
+    }
     g_coop.peer_in_game = have_rx && (rx.flags & PF_IN_GAME);
     g_coop.peer_stg = rx.stg; g_coop.peer_rom = rx.rom;
     g_coop.peer_chr = rx.chr;
@@ -5136,6 +5165,7 @@ void coop_frame(void)
         req = t.req;
         pad_test |= t.pad;
     }
+    if (req && req != COOP_REQ_STOP && pc_hub_on()) { host_log("coop: not in the co-op hub\n"); req = 0; }   /* (HUB.md 5.2: no co-op there) */
     if (req == COOP_REQ_STOP) stop();
     else if (req == COOP_REQ_KICK) kick();
     else if (req) start(req);
@@ -5196,6 +5226,10 @@ void coop_frame(void)
     tx_ext.br_id = biorand_id();
     tx_ext.plat = my_plat();   /* (protocol 63) */
     tx_ext.caps = can_generate() ? COOP_CAP_BIORAND_GEN : 0;
+    {   /* (protocol 64) an imported look by its key: the partner shows it when it has it too */
+        int c = my_chr();
+        tx_ext.look = c >= COOP_CHR_IMPORT && c < COOP_CHR_DC ? emodel_import_key(c - COOP_CHR_IMPORT) : 0;
+    }
     tx_ext.imp_id = cast_import_id();   /* (protocol 29) the cutscene cast takes imported models only while both have the same */
     tx.opts = is_host ? (g_coop.loot ? OPT_INDIVIDUAL : 0) | (g_coop.trade_freeze ? OPT_TRADE_FREEZE : 0) | (g_coop.important ? OPT_IMPORTANT : 0) |
                         (pc_cfg_no_ink_ribbon() ? OPT_NO_RIBBON : 0) | (g_coop.skip_sync ? OPT_SKIP_SYNC : 0) |

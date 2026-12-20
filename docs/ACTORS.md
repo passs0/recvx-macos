@@ -1252,9 +1252,17 @@ the same in Claire's part and in Chris's.
   or skinned vertices on its hand node) the record's one-node pieces are hidden while it is drawn as the
   model (`cast_glue.c hands_hide`: the piece's mesh `NJD_EVAL_HIDE`, shown again at the next tick, as
   `actor_weapon_hands` does for the weapons' hand pieces): before, Rodrigo's gloves lay over a zombie's
-  own hands. A piece of more nodes holds a prop in the same mesh as the hand (Claire's hand with the
-  lighter, two of Rodrigo's) and stays whole; items the script links to a hand are other objects and stay.
-  The same for a model without that hand at all (the Bandersnatch's left). A creature's record has no pieces:
+  own hands. A piece of more nodes holds something below the hand: the root node is the hand (a mesh of a hand's
+  size, radius 0.92..0.99, about 45 vertices), the gun or prop its children (Steve's gold Lugers 1090 / 1095 in 2040,
+  Alfred's rifle 1152, Rodrigo's 1131 and 1137 in the opening), as the weapon file's pieces. On such a model only its
+  root is hidden (`cast.c cast_piece_hide`; `NJD_EVAL_HIDE` leaves the children drawn): the prop stays in the
+  model's hand. Before (until 2026-12-12) these pieces were kept whole, and an imported model in Steve's place
+  showed his bare hands around the Lugers over its own (`pc/tools/hands_check.sh`, test aid `RECVX_HANDS_CHECK`). A
+  root larger than a hand (a prop in the hand's own mesh) stays; items the script links to a hand are other objects
+  and stay. Pieces of more nodes stay whole on a model without that hand at all (the Bandersnatch's left) or without
+  hands (the hand holds the prop). The room's pieces a script links to the player itself (Claire's cutscene hands
+  1000 / 1020 for a moment in 1130 and 3060) are hidden the same way while it is drawn as an imported look
+  (`cast_player_hands`); its weapon file's pieces are `actor_weapon_hands`'. A creature's record has no pieces:
   a model without hands gets a character's unarmed ones there ("Creatures"). Ours are drawn on a hand only while no
   piece of the script's is drawn there (`cast_hands_draw` -> `piece_drawn`, the test of `objitm.c bhDrawObject`: a kept
   piece with a prop is the hand). The script keeps its pieces linked to the hand while it does not use them (left out
@@ -1264,8 +1272,8 @@ the same in Claire's part and in Chris's.
   1131 and 1137 linked, not drawn), Alfred's left hand in 1020, Wesker's right in 8030 (event model 47) and, as the
   double, Chris's left in 9350 at times, on every model without hands of its own (the cutscene models, Claire's second
   costume, Monster Steve). The same for the double of the character played ("Cutscene doubles"). Wesker's afterimages (`trail_glue.c`) leave no trail of a
-  hidden piece. Test aid: `RECVX_CAST_TRACE=1` logs each piece hidden (`... hidden: the model has Claire's hands`) or
-  kept (`... kept: a prop in it`). Checked in 9350, 8030, 9370 (Wesker as Alexia), 1020 (Alfred as Steve; Claire's
+  hidden piece. Test aid: `RECVX_CAST_TRACE=1` logs each piece hidden (`... hidden: the model has Claire's hands`, a root alone `... its root: the prop below kept`) or
+  kept (`... kept: a prop in it`, with the root's radius). Checked in 9350, 8030, 9370 (Wesker as Alexia), 1020 (Alfred as Steve; Claire's
   double as Rodrigo), 0030 (Steve as Rodrigo); on 2026-11-11 every kind of model (the cutscene models, Claire's second
   costume, the creatures, the zombies, Outbreak imports of every kind: high-detail with fingers, standard, the
   player characters) as the only model of *Custom*, in 0000, 0030, 0040, 1002, 1020, 3230, 6000, 6040, 8030, 9340,
@@ -1449,7 +1457,9 @@ group's next part (`voice_curated`, `cast.h`). The rules:
   waits each one's own length): `bhVoiceOn` stops the line before ahead of each `VoiceOn`, so for the part wanted next
   `pc_voice_stop` lets it be (`keep_playing`: ADX slot 1's flag clear for `StopAdx`, put back in `pc_voice_on`). Only
   while the parts follow one another: a later part that another scene says on its own, not right after the part before,
-  is a line of its own. The later parts are never inserted on their own. The tool makes groups on its main page (split
+  is a line of its own. The later parts are never inserted on their own; a later part right after the part before is
+  quiet before any other rule looks at it (its speaker or look), and a first part said by a speaker drawn as an enemy
+  makes that enemy's sounds once for the whole set ("Enemy models" "Joined sets"). The tool makes groups on its main page (split
   lines) and on its Cutscenes page (a scene's lines in play order: consecutive lines joined as one, for scenes where one
   sentence spans several files and each got a line of its own). (Six groups so far, all in Steve's main gate scene, RM_0030.)
 * **Not checked**: the port's own guess as above.
@@ -1870,6 +1880,12 @@ own sounds in place of every line of it, from the speakers above (the cast, the 
   a row); then one per line, which left long lines mostly silent. Nothing loops by itself: a program whose first
   sample loops has no length (`snd_xbank_prog_ms` 0) and is never picked, and the driver keys a sound off at its
   length.
+* **Joined sets** (the voice tool's groups, "Lines checked by hand"): the first part's sounds are planned for all the
+  parts' time together (`group_ms`; the cut at `VOICE_GRACE_MS` after that), the later parts stay quiet and the sounds
+  play on through them (`voice_end(NULL)` leaves them be, `voice_room` stops them at a room change). Until 0.8.4 each
+  part made sounds of its own: Steve drawn as a monster in 0030 made 22 bursts for 22 lines, now 9 (the plan:
+  `enemy` on the first part, `group_silent` on the later ones; ctests `voice_plan`, "All models" casts, and
+  `voice_plan_game`'s `rm0030all`).
 * **Mouth**: no lips of the sounds; the `LipSet` runs as the script has it, so a model with a face moves its
   mouth with the original line, as before.
 * **Co-op and replays**: the sounds come from the seed, the room file and the line (and the sound before, in the

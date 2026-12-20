@@ -41,8 +41,8 @@ if(RECVX_VENDORED_SDL)
     set(SDL_STATIC ON CACHE BOOL "" FORCE)
     set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
     set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-    FetchContent_Declare(SDL3 URL https://github.com/libsdl-org/SDL/archive/fa2c02bb6e21974a89ea9824bc53c9932abe5f9c.tar.gz   # release-3.4.16
-                         URL_HASH SHA256=d246967187a4f37cc850608dbaf5cff9d1df4d731259903d25539755cdfcc657)
+    FetchContent_Declare(SDL3 URL https://github.com/libsdl-org/SDL/archive/4efb4a0d95e8187a77f2574d197e6843e483c5bf.tar.gz   # release-3.4.22
+                         URL_HASH SHA256=712c9ca459f1becf42fd141c5544f0ddb88050187430716049ea0c5d2cfb375e)
     FetchContent_MakeAvailable(SDL3)
 else()
     find_package(SDL3 REQUIRED CONFIG)
@@ -67,8 +67,8 @@ set(UPNPC_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 set(UPNPC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(UPNPC_BUILD_SAMPLE OFF CACHE BOOL "" FORCE)
 set(UPNPC_NO_INSTALL ON CACHE BOOL "" FORCE)
-FetchContent_Declare(miniupnpc URL https://github.com/miniupnp/miniupnp/archive/bf4215a7574f88aa55859db9db00e3ae58cf42d6.tar.gz   # miniupnpc_2_3_3
-                     URL_HASH SHA256=213a37a83f1b77a3c4f90b4dad70a5d2460d1b1042d3b0b4aef20234ae809add SOURCE_SUBDIR miniupnpc EXCLUDE_FROM_ALL)
+FetchContent_Declare(miniupnpc URL https://github.com/miniupnp/miniupnp/archive/e1db7c47295d38b2b416c892779dae9afa434016.tar.gz   # miniupnpc_2_3_5
+                     URL_HASH SHA256=0ef406e3d0b4a922100719a4f3457a055a1476d906779901c9ff9f46cf1b827f SOURCE_SUBDIR miniupnpc EXCLUDE_FROM_ALL)
 FetchContent_Declare(libnatpmp URL https://github.com/miniupnp/libnatpmp/archive/134fc89e2781e154e40042641f4d8bcbe42579f1.tar.gz   # master of 2025-04-03 (no release tags)
                      URL_HASH SHA256=be1864ed4e54a122590fd2de3824b085386b6e4aa9a91738c277c280ab8bf188 EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(miniupnpc libnatpmp)
@@ -81,9 +81,9 @@ if(APPLE)
     set_target_properties(natpmp PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${NATPMP_INC}")
 endif()
 
-# zstd (BSD-3-Clause): only its decompressor, for Wii disc images in Dolphin's RVZ format (src/import/rvz.c)
-FetchContent_Declare(zstd URL https://github.com/facebook/zstd/archive/f8745da6ff1ad1e7bab384bd1f9d742439278e99.tar.gz   # v1.5.7
-                    URL_HASH SHA256=4b0bd1f0cfb25e61b9103c35f27395530ff5b4c0d2513a00fd745849e85ea52c SOURCE_SUBDIR none)
+# zstd (BSD-3-Clause): only its decompressor, for Wii disc images in Dolphin's RVZ format (src/import/rvz.c) and CHD images (src/import/chd.c)
+FetchContent_Declare(zstd URL https://github.com/facebook/zstd/archive/916e8e70b33317d469a41ee837e47317807815c8.tar.gz   # v1.6.0
+                    URL_HASH SHA256=c6fef18ad5398c2d09fdacc58955ba5e8a088494b876aad9d8bb4d7258ead641 SOURCE_SUBDIR none)
 FetchContent_MakeAvailable(zstd)
 add_library(zstd_dec STATIC
     ${zstd_SOURCE_DIR}/lib/common/debug.c ${zstd_SOURCE_DIR}/lib/common/entropy_common.c ${zstd_SOURCE_DIR}/lib/common/error_private.c
@@ -96,6 +96,8 @@ target_compile_definitions(zstd_dec PRIVATE ZSTD_DISABLE_ASM ZSTD_LEGACY_SUPPORT
 # Co-op server (pc/server: recvx-server) and Monocypher, which the game shares for the
 # end-to-end encryption of server sessions (src/net/rdv_proto.c)
 add_subdirectory(server)
+# Co-op hub server (pc/hub: recvx-hub) and the hub protocol it shares with the game (src/net/hub_proto.c)
+add_subdirectory(hub)
 
 # everything from here on (the game, the platform layer, the tests): RECVX_FP_FLAGS
 add_compile_options(${RECVX_FP_FLAGS})
@@ -188,6 +190,10 @@ target_compile_options(recvx_game PRIVATE
 set_source_files_properties(${GAME_SOURCES} PROPERTIES COMPILE_OPTIONS
     "-w;-Wno-incompatible-pointer-types;-Wno-int-conversion;-Wno-return-mismatch")
 set_source_files_properties(${GLUE_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wno-unused-function")
+# the spoiler log screen for size, not speed: a menu, and the i686 image (code and all) must end below 0x40000000
+# (docs/ARCHITECTURE.md "The window is 256 MB")
+set_source_files_properties(glue/spoiler_menu.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wno-unused-function;-Os")
+set_source_files_properties(src/host/spoiler.c PROPERTIES COMPILE_OPTIONS "-Os")   # (its door map layout: once per log)
 if(WIN32)
     # GCC (not MSVC) bitfield layout, as on Linux and the EE
     target_compile_options(recvx_game PRIVATE -mno-ms-bitfields)
@@ -230,7 +236,7 @@ if(ANDROID)
     target_compile_definitions(imgui PUBLIC IMGUI_IMPL_OPENGL_ES3)
     target_link_libraries(imgui PUBLIC GLESv3)
 endif()
-set_property(SOURCE src/host/host.c src/host/overlay.cpp src/net/update.c APPEND PROPERTY COMPILE_DEFINITIONS "RECVX_VERSION=\"${RECVX_VERSION}\"")
+set_property(SOURCE src/host/host.c src/host/overlay.cpp src/net/update.c src/gs/gpu_probe.c glue/bench_glue.c APPEND PROPERTY COMPILE_DEFINITIONS "RECVX_VERSION=\"${RECVX_VERSION}\"")
 set_property(SOURCE src/host/achievement_account.c src/host/achievement_badges.c APPEND PROPERTY COMPILE_DEFINITIONS
     "RECVX_RA_USER_AGENT=\"RECVX-macOS/${PROJECT_VERSION} (${CMAKE_SYSTEM_NAME})\"")
 # our texts' table: its text goes into the executable as it is, outside the address window (tr.c, res/recvx.rc)
@@ -319,6 +325,16 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_target_properties(recvx PROPERTIES POSITION_INDEPENDENT_CODE OFF)
 endif()
 
+# --profile's game steps (glue/game_prof.c): the game's per-frame functions wrapped at link time, each timed as its
+# own category. GNU ld / lld on Linux and Android (elsewhere the CSV has the columns, at 0).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
+    set_source_files_properties(glue/game_prof.c PROPERTIES COMPILE_DEFINITIONS RECVX_PROF_WRAP)
+    foreach(fn bhMainSequence bhControlEnemy bhControlPlayer bhControlEffect bhControlObjItm bhControlCamera bhControlLight
+               bhControlEvent bhDrawEnemy bhDrawEneObject bhDrawEffect bhDrawObjItm bhDrawGeneralPurposeWater bhCheckCut)
+        target_link_options(recvx PRIVATE -Wl,--wrap=${fn})
+    endforeach()
+endif()
+
 # ---------------------------------------------------------------- tests
 add_executable(test_vu tests/test_vu.c src/ps2/vu.c)
 target_compile_options(test_vu PRIVATE -std=gnu11 ${RECVX_FP_FLAGS})
@@ -380,6 +396,11 @@ target_compile_options(test_bindings PRIVATE $<$<COMPILE_LANGUAGE:C>:-std=gnu11>
 target_link_libraries(test_bindings PRIVATE SDL3::SDL3)
 add_test(NAME bindings COMMAND test_bindings)
 
+# the touch d-pad's 8 directions (src/host/touch.h touch_dpad_dir) near and far past the stick's travel
+add_executable(test_touch_dpad tests/test_touch_dpad.c)
+target_link_libraries(test_touch_dpad PRIVATE m)
+add_test(NAME touch_dpad COMMAND test_touch_dpad)
+
 # modern controls' direction math (pc/src/input/modern.c): camera + stick -> angle, the cut hold
 add_executable(test_modern tests/test_modern.c src/input/modern.c src/host/pc_math.c)
 target_compile_options(test_modern PRIVATE -std=gnu11)
@@ -412,6 +433,13 @@ add_test(NAME menu_layout_selftest COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURREN
 add_executable(test_ntex tests/test_ntex.c src/gs/textures.c)
 target_compile_options(test_ntex PRIVATE -std=gnu11)
 add_test(NAME ntex COMMAND test_ntex)
+
+# the hub room (src/host/hub_room.c, docs/HUB.md 6): the hub version of a room file (scripts, records) on a synthetic room,
+# and its saved copy (made, loaded, refused when outdated, of another source, short or damaged, a folder not writable)
+add_executable(test_hub_room tests/test_hub_room.c src/host/hub_room.c src/host/fileio.c src/host/parse.c src/net/coop_proto.c src/net/rdv_proto.c)
+target_include_directories(test_hub_room PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(test_hub_room PRIVATE SDL3::SDL3 monocypher m)
+add_test(NAME hub_room COMMAND test_hub_room)
 
 # HD textures decoded on the CPU (pc/src/gs/hdpack.c, OpenGL ES without S3TC / BPTC): capped at CPU_MAX_TEXELS
 add_executable(test_hdpack tests/test_hdpack.c src/host/parse.c)
@@ -452,9 +480,22 @@ add_executable(test_appear tests/test_appear.c src/host/actors.c)
 add_test(NAME appear COMMAND test_appear)
 
 # imports (src/import): SLD, TIM2, the glTF and .cvxm writers on a synthetic model
-add_executable(test_import tests/test_import.c src/import/impmodel.c src/import/gdrom.c src/import/dc.c src/import/ob2.c src/import/uc.c src/import/uc_voice.c src/import/dsc.c src/import/dsc_voice.c src/import/rvz.c src/import/import.c src/import/lang.c src/host/glyphs.c src/host/actors.c src/host/fileio.c src/host/parse.c src/host/pc_math.c)
+add_executable(test_import tests/test_import.c src/import/impmodel.c src/import/gdrom.c src/import/chd.c src/import/dc.c src/import/ob2.c src/import/uc.c src/import/uc_voice.c src/import/dsc.c src/import/dsc_voice.c src/import/rvz.c src/import/import.c src/import/lang.c src/host/glyphs.c src/host/actors.c src/host/fileio.c src/host/parse.c src/host/pc_math.c)
 target_link_libraries(test_import PRIVATE SDL3::SDL3 zstd_dec m)
 add_test(NAME import COMMAND test_import ${CMAKE_CURRENT_BINARY_DIR})
+
+# CHD images as the game's disc (src/import/chd.c): chdman's DVD and CD codecs on synthetic discs; chd_disc: every sector
+# of RECVX_CHD against RECVX_ISO, and their read speed (skipped without them)
+add_executable(test_chd tests/test_chd.c src/import/chd.c src/import/chd_iso.c src/host/fileio.c)
+target_compile_options(test_chd PRIVATE -std=gnu11 -Wall)
+target_include_directories(test_chd PRIVATE ${xxhash_SOURCE_DIR})
+target_link_libraries(test_chd PRIVATE SDL3::SDL3 zstd_dec)
+add_test(NAME chd COMMAND test_chd ${CMAKE_CURRENT_BINARY_DIR})
+add_test(NAME chd_disc COMMAND test_chd ${CMAKE_CURRENT_BINARY_DIR} disc)
+set_tests_properties(chd_disc PROPERTIES SKIP_RETURN_CODE 77 LABELS disc TIMEOUT 1200)
+# chd_iso_disc: RECVX_CHD converted to an ISO (src/import/chd_iso.c) is RECVX_ISO byte for byte (a folder of its own, deleted after)
+add_test(NAME chd_iso_disc COMMAND test_chd ${CMAKE_CURRENT_BINARY_DIR} iso)
+set_tests_properties(chd_iso_disc PROPERTIES SKIP_RETURN_CODE 77 LABELS disc TIMEOUT 1200)
 
 # our translations (src/host/tr_table.inc) against their languages' game fonts (src/host/glyphs.c): no missing letter
 # ... and tr() reads them from the executable as the game does (src/host/tr.c: the same rows)
@@ -481,12 +522,14 @@ add_test(NAME cast COMMAND test_cast)
 # pc/tools/voice_curation.py (the voice tool's JSON -> voice_curation.inc) on a made-up file: flags, groups (lines said as one)
 if(Python3_FOUND)
     add_test(NAME voice_curation COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_voice_curation.py)
-    # recvx --voice-plan (cast_glue.c voice_plan_export): refused without a disc; with RECVX_ISO the JSON's shape (skipped otherwise)
+    # recvx --voice-plan (cast_glue.c voice_plan_export): refused without a disc; with RECVX_ISO the JSON's shape and the joined sets said
+    # as one line (seeds, casts; RECVX_TEST_MODS: with imports) (skipped otherwise)
     add_test(NAME voice_plan COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_voice_plan.py ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:recvx>)
     set_tests_properties(voice_plan PROPERTIES SKIP_RETURN_CODE 77)
     # ... against the game itself: a few scenes run headless with the cast and the voice lines on, each line as the plan has it
     add_test(NAME voice_plan_game COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_voice_plan_game.py ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:recvx>)
     set_tests_properties(voice_plan_game PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200)
+
 endif()
 # the --dev object placer's file (pc/src/host/placer.c): written and read back
 add_executable(test_placer tests/test_placer.c src/host/placer.c src/host/extras.c src/host/fileio.c src/host/pc_math.c)
@@ -513,6 +556,7 @@ target_compile_options(test_biorand_dl PRIVATE -std=gnu11 -Wall)
 target_link_libraries(test_biorand_dl PRIVATE SDL3::SDL3)
 add_test(NAME biorand_dl COMMAND test_biorand_dl)
 
+
 # BioRand's CVX options (pc/src/host/biorand_opts.c): the golden seed strings, every row round-trips,
 # malformed strings rejected, the item and enemy distributions, the ini key
 add_executable(test_biorand_opts tests/test_biorand_opts.c src/host/biorand_opts.c)
@@ -524,6 +568,21 @@ add_executable(test_spoiler tests/test_spoiler.c src/host/spoiler.c)
 target_compile_options(test_spoiler PRIVATE -std=gnu11 -Wall)
 add_test(NAME spoiler COMMAND test_spoiler)
 # WHAT'S NEW's lines (pc/src/host/changelog.c): a made-up changelog and the real one, nothing the game's font cannot draw
+add_executable(test_recommend tests/test_recommend.c src/host/recommend.c)
+target_compile_options(test_recommend PRIVATE -std=gnu11 -Wall)
+target_link_libraries(test_recommend PRIVATE m)
+add_test(NAME recommend COMMAND test_recommend)   # first-start detection: existing installs untouched, launcher keys kept (recommend.h)
+if(NOT WIN32)   # the same with the game (RECVX_ISO; skipped without): 64 existing recvx.ini byte for byte, the benchmark's save folder too
+    add_test(NAME recommend_check COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools/recommend_check.sh $<TARGET_FILE_DIR:recvx>)
+    set_tests_properties(recommend_check PROPERTIES SKIP_RETURN_CODE 77 LABELS disc TIMEOUT 1800)
+    # a room's background SE starts although the room before still faded its own out (sdfunc.c PcStopFadingBgSe):
+    # Chris's airport office -> submarine dock, the palace passage's stairs -> the residence's front garden
+    add_test(NAME room_ambience_check COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools/room_ambience_check.sh $<TARGET_FILE_DIR:recvx>)
+    set_tests_properties(room_ambience_check PROPERTIES SKIP_RETURN_CODE 77 LABELS disc TIMEOUT 1200)
+    # where an HD pack is found: beside the program, and under RecompLauncher (its data folder, else beside the program)
+    add_test(NAME hd_pack_dir_check COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools/hd_pack_dir_check.sh $<TARGET_FILE_DIR:recvx>)
+    set_tests_properties(hd_pack_dir_check PROPERTIES SKIP_RETURN_CODE 77 LABELS disc TIMEOUT 900)
+endif()
 add_executable(test_changelog tests/test_changelog.c src/host/changelog.c)
 target_compile_options(test_changelog PRIVATE -std=gnu11 -Wall)
 add_test(NAME changelog COMMAND test_changelog ${PROJECT_SOURCE_DIR}/CHANGELOG.md ${PROJECT_VERSION})   # (+ the version's section)
@@ -572,6 +631,42 @@ if(WIN32)
     target_link_libraries(test_rdv_client PRIVATE ws2_32)
 endif()
 add_test(NAME rdv_client COMMAND test_rdv_client)
+# the hub client (src/net/hub_client.c, docs/HUB.md) against an in-test hub on a fake network and clock: hub_client
+# (loss, reorder, duplicates, hub restart, NAT rebinding, stale session, version mismatch, hostile values),
+# hub_handoff (two clients: join request and invite end to end, a tampering hub)
+add_executable(test_hub_client tests/test_hub_client.c src/net/hub_client.c)
+target_compile_options(test_hub_client PRIVATE -std=gnu11)
+target_link_libraries(test_hub_client PRIVATE recvx_hub_core m)   # (the honest paths run against the real hub core)
+if(WIN32)
+    target_link_libraries(test_hub_client PRIVATE ws2_32)
+endif()
+add_test(NAME hub_client COMMAND test_hub_client)
+add_test(NAME hub_handoff COMMAND test_hub_client handoff)
+# hub_privacy (docs/HUB.md 5.2b): three clients with the real hub core; nothing the hub sends to one carries another's
+# address (every sealed frame's plaintext and every unsealed datagram scanned), and no datagram goes between clients
+add_test(NAME hub_privacy COMMAND test_hub_client privacy)
+# hub_sandbox (docs/HUB.md 5.2): the hub's sandbox rules in game, each tried and refused, the save folder unchanged,
+# back into the hub after a game from it; a local recvx-hub in a namespace and the disc (RECVX_ISO; skipped without)
+if(TARGET recvx-hub)
+    add_test(NAME hub_sandbox COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools/hub_sandbox_check.sh $<TARGET_FILE_DIR:recvx>)
+    # (alone: ten headless games with a hub and fakes, which ran late under a parallel ctest's load; its games end at a
+    #  frame, not by the clock, so the time limit is only a net)
+    set_tests_properties(hub_sandbox PROPERTIES SKIP_RETURN_CODE 77 LABELS disc TIMEOUT 2400 RUN_SERIAL TRUE)
+    # hub_walk (docs/HUB.md 6.4): the hall's walkable floor against its bounds: walks that must get where the floor lets
+    # them (no invisible wall) and never be put back on a spawn point (no walkable spot outside hub_hall.h's boxes)
+    add_test(NAME hub_walk COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools/hub_walk_check.sh $<TARGET_FILE_DIR:recvx>)
+    set_tests_properties(hub_walk PROPERTIES SKIP_RETURN_CODE 77 LABELS disc TIMEOUT 1200 RUN_SERIAL TRUE)
+    # hub_locker (HUB.md 5.14): the locker's 3D picker; browsing announces nothing, a confirmed look once, cancel nothing,
+    # MODEL at most once in 3 s
+    add_test(NAME hub_locker COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools/hub_locker_check.sh $<TARGET_FILE_DIR:recvx>)
+    set_tests_properties(hub_locker PROPERTIES SKIP_RETURN_CODE 77 LABELS disc TIMEOUT 1200 RUN_SERIAL TRUE)
+endif()
+# hub_check (docs/HUB.md 7.2 M4): join requests, invites, declines, timeouts, the re-handoff, the way back into the hub,
+# the listing and the IP privacy end to end: two games per case with a local recvx-hub and recvx-server in a namespace
+if(TARGET recvx-hub AND TARGET recvx-server)
+    add_test(NAME hub_check COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools/hub_check.sh $<TARGET_FILE_DIR:recvx>)
+    set_tests_properties(hub_check PROPERTIES SKIP_RETURN_CODE 77 LABELS disc TIMEOUT 2400 RUN_SERIAL TRUE)
+endif()
 # fuzzing under AddressSanitizer + UBSan: parser, server and client state machines (Linux, GCC/Clang)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(RDV_SAN -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
@@ -607,14 +702,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_options(test_ps2_bounds PRIVATE ${PARSE_CFLAGS} -g ${PARSE_SAN})
     target_link_options(test_ps2_bounds PRIVATE ${PARSE_SAN})
     add_test(NAME ps2_bounds COMMAND test_ps2_bounds)
-    add_executable(fuzz_parsers tests/fuzz_parsers.c src/import/impmodel.c src/import/gdrom.c src/import/dc.c src/import/ob2.c
+    add_executable(fuzz_parsers tests/fuzz_parsers.c src/import/impmodel.c src/import/gdrom.c src/import/chd.c src/import/dc.c src/import/ob2.c
                    src/import/uc.c src/import/dsc.c src/import/dsc_voice.c src/import/rvz.c src/import/import.c src/import/lang.c
                    src/host/glyphs.c src/host/actors.c src/host/fileio.c src/host/parse.c src/host/pc_math.c src/host/biorand_zip.c
                    src/net/biorand_dl.c src/net/sha256.c)   # (uc_voice.c: #included, its BRSTM reader is static)
     target_compile_options(fuzz_parsers PRIVATE ${PARSE_CFLAGS} -O1 -g ${PARSE_SAN})
     target_link_options(fuzz_parsers PRIVATE ${PARSE_SAN})
     target_link_libraries(fuzz_parsers PRIVATE SDL3::SDL3 zstd_dec m)
-    foreach(t chd:20000 inflate:200000 brstm:200000 cvxm:200000 zip:20000)
+    foreach(t chd:20000 chddisc:20000 inflate:200000 brstm:200000 cvxm:200000 zip:20000)
         string(REPLACE ":" ";" t ${t})
         list(GET t 0 name)
         list(GET t 1 iters)

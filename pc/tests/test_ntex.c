@@ -27,7 +27,9 @@ void gs_exec_upload(const uint8_t* src, uint32_t bytes) { (void)bytes; if (nwrot
 void gs_flush(void) {}
 void gs_tex_delete(unsigned int t) { (void)t; }
 void gs_tex_levels(unsigned int t, int l) { (void)t; (void)l; }
-void gs_mem_scratch_begin(void) {}
+void gs_alpha_note(unsigned int t, const uint32_t* px, int w, int h) { (void)t; (void)px; (void)w; (void)h; }
+int gs_why;
+int gs_mem_scratch_begin(void) { return 1; }
 void gs_mem_scratch_end(void) {}
 void gs_decode_texture(uint64_t tex0, uint64_t texa, uint32_t w, uint32_t h, uint32_t* out) { (void)tex0; (void)texa; (void)w; (void)h; (void)out; }
 void gs_get_palette(uint64_t tex0, uint64_t texa, uint32_t* out, int n) { (void)tex0; (void)texa; (void)out; (void)n; }

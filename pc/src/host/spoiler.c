@@ -2,7 +2,9 @@
    EnemyRandomiser.cs; indented with spaces):
      BioRand 3.3.2 (7955765)                     Seed: R840-...   Player: 0 Claire   Scenario: A
      Creating segment from 1000 to 6000:         (door randomizer: a segment; its rooms are the Connected lines')
-       Connected 40C0:1 [EmblemCard] to 5020:2 (locked #129)    ([...]: the keys that door asks for)
+       Connected 40C0:1 [EmblemCard] to 5020:2 (locked #129)    ([...]: the keys that door asks for; a door each way,
+                                                                 SpDoor: B's "(locked": opens from A's side,
+                                                                 "(always)": no way back)
      4011:1 -> null                              (the dead ends after the segments: no segment of their own)
      Placing key item (EmblemCard x1) in A160:6  (the original is not in the log: BioRand's rdt.json has it)
      ------------ checkpoint ------------        (the key items' next part)
@@ -136,7 +138,8 @@ static void seg_room(Spoiler* sp, int code, int s)
     if (r && (r->seg < 0 || sp->seg[s].from == code)) r->seg = (signed char)s;
 }
 
-static void need(SpSeg* g, const char* list, const char* end)
+/* the item names of "A, B, C" (list up to end) into need (each once, max) */
+static void need_list(short* need, int* n, int max, const char* list, const char* end)
 {
     char nm[SP_NAME];
     while (list < end) {
@@ -146,10 +149,32 @@ static void need(SpSeg* g, const char* list, const char* end)
         while (*list == ' ') list++;
         snprintf(nm, sizeof(nm), "%.*s", (int)(c - list), list);
         id = spoiler_item_id(nm);
-        for (k = 0; k < g->nneed && g->need[k] != id; k++) {}
-        if (id >= 0 && k == g->nneed && g->nneed < SP_NEED) g->need[g->nneed++] = (short)id;
+        for (k = 0; k < *n && need[k] != id; k++) {}
+        if (id >= 0 && k == *n && *n < max) need[(*n)++] = (short)id;
         list = c + 1;
     }
+}
+static void need(SpSeg* g, const char* list, const char* end) { need_list(g->need, &g->nneed, SP_NEED, list, end); }
+
+/* a door from room from (its id door) to room to (arriving at entr), of segment seg; s: its side of the line, "[keys]" */
+static SpDoor* add_door(Spoiler* sp, int from, int door, int to, int entr, int seg, const char* s)
+{
+    const char *k = strchr(s, '['), *ke = k ? strchr(k, ']') : NULL;
+    int n = 0;
+    SpDoor* d;
+    if (sp->ndoor >= SP_DOORS) { sp->truncated = 1; return NULL; }
+    d = &sp->door[sp->ndoor++];
+    memset(d, 0, sizeof(*d));
+    d->from = (unsigned short)from;
+    d->to = (unsigned short)to;
+    d->door = (unsigned char)door;
+    d->entr = (unsigned char)entr;
+    d->seg = (signed char)seg;
+    if (ke) need_list(d->need, &n, SP_DNEED, k + 1, ke);
+    d->nneed = (unsigned char)n;
+    room_of(sp, from);
+    room_of(sp, to);
+    return d;
 }
 
 static int by_spot(const void* a, const void* b)
@@ -189,14 +214,29 @@ int spoiler_parse(const char* text, size_t n, Spoiler* sp)
             sp->seg[seg].from = (unsigned short)f;
             sp->seg[seg].to = (unsigned short)(t < 0 ? 0 : t);
         } else if (!strncmp(l, "Connected ", 10)) {
-            const char *q = l + 10, *k, *ke;
-            if (seg < 0 || !spot_at(&q, &room, &spot)) continue;
-            if ((k = strchr(q, '[')) && (ke = strchr(k, ']')) && (!strstr(q, " to ") || k < strstr(q, " to "))) need(&sp->seg[seg], k + 1, ke);
-            if (!(q = strstr(q, " to "))) continue;
-            q += 4;
+            const char *q = l + 10, *k, *ke, *to;
+            char as[256];
+            SpDoor* d;
+            if (!spot_at(&q, &room, &spot)) continue;
+            to = strstr(q, " to ");
+            if (seg >= 0 && (k = strchr(q, '[')) && (ke = strchr(k, ']')) && (!to || k < to)) need(&sp->seg[seg], k + 1, ke);
+            if (!to) continue;
+            snprintf(as, sizeof(as), "%.*s", (int)(to - q), q);   /* (A's side: its keys, a lock) */
+            q = to + 4;
             if (!spot_at(&q, &room2, &spot2)) continue;
+            /* a door to itself: BioRand's lock of a door it left unconnected (the dead ends after "-> null"); the
+               game has no such lock, the door leads back into its room: shown, no way anywhere */
+            if (room == room2 && spot == spot2) {
+                if ((d = add_door(sp, room, spot, room, spot, -1, as))) d->flags |= SPD_SELF;
+                continue;
+            }
+            if (seg < 0) continue;
             seg_room(sp, room, seg);
             seg_room(sp, room2, seg);
+            /* the doors: A's to B, and B's back to A unless B's side is locked for good ("(always)"); B's side
+               "(locked #N)": it opens from A's side first */
+            if (!strstr(as, "(always)")) add_door(sp, room, spot, room2, spot2, seg, as);
+            if (!strstr(q, "(always)") && (d = add_door(sp, room2, spot2, room, spot, seg, q)) && strstr(q, "(locked")) d->flags |= SPD_OTHER_SIDE;
         } else if (strstr(l, " -> null")) seg = -1;
         else if (!strncmp(l, "Randomizing Inventory", 21)) inv = 1;
         else if (!strncmp(l, "Randomizing enemies", 19) || !strncmp(l, "Randomizing Items", 17)) inv = 0;
@@ -267,3 +307,146 @@ const SpRoom* spoiler_room(const Spoiler* sp, unsigned short code)
 }
 
 int spoiler_has_doors(const Spoiler* sp) { return sp->nseg > 0; }
+
+static int room_idx(const Spoiler* sp, unsigned short code)
+{
+    const SpRoom* r = spoiler_room(sp, code);
+    return r ? (int)(r - sp->room) : -1;
+}
+
+/* ---------------------------------------------------------------- the door map's layout (spoiler.h) */
+static int node_of(SpLayout* l, int r, int g)   /* room r's node in group g, made when new; -1 */
+{
+    int i;
+    if (r < 0) return -1;
+    for (i = 0; i < l->n; i++) if (l->room[i] == r && l->grp[i] == g) return i;
+    l->room[i] = (short)r; l->grp[i] = (signed char)g; l->n++;
+    return i;
+}
+
+static int other_end(const SpLayout* l, int d, int i)   /* the node at door d's other end from node i, -1 */
+{
+    return l->dn[d][0] == i ? l->dn[d][1] : l->dn[d][1] == i ? l->dn[d][0] : -1;
+}
+
+void spoiler_layout(const Spoiler* sp, SpLayout* l)
+{
+    enum { PX = SP_NODE_W + SP_GAP_X, PY = SP_NODE_H + SP_GAP_Y };
+    int col[SP_NODES], pos[SP_NODES], q[SP_NODES], m[SP_NODES], gw[SP_SEGS + 1], gh[SP_SEGS + 1];
+    float key[SP_NODES];
+    int n, i, j, k, d, g, area = 0, maxw = 0, rowmax, sx = 0, sy = 0, rowh = 0;
+    memset(l, 0, sizeof(*l));
+    /* the nodes: a door's two rooms in its segment (so a segment's end room is in it and, as its start, in the next);
+       a room whose doors all lead back into it (after the segments) in its segment, else in the rooms of none */
+    for (d = 0; d < sp->ndoor; d++) {
+        const SpDoor* e = &sp->door[d];
+        l->dn[d][0] = l->dn[d][1] = -1;
+        if (e->flags & SPD_SELF || e->seg < 0 || e->seg >= sp->nseg) continue;
+        l->dn[d][0] = (short)node_of(l, room_idx(sp, e->from), e->seg);
+        l->dn[d][1] = (short)node_of(l, room_idx(sp, e->to), e->seg);
+    }
+    for (d = 0; d < sp->ndoor; d++)
+        if ((i = room_idx(sp, sp->door[d].from)) >= 0) {
+            for (j = 0; j < l->n && l->room[j] != i; j++) {}
+            if (j == l->n) node_of(l, i, sp->room[i].seg >= 0 && sp->room[i].seg < sp->nseg ? sp->room[i].seg : sp->nseg);
+        }
+    n = l->n;
+    for (i = 0; i < n; i++) col[i] = -1;
+    for (g = 0; g <= sp->nseg; g++) {
+        int nq = 0, ncol = 0, c, s, *b = l->box[g];
+        for (;;) {   /* the columns, breadth first from the segment's start room; a node not reached starts the next ones */
+            int st = -1, h = nq;
+            for (i = 0; !nq && g < sp->nseg && i < n && st < 0; i++) if (l->grp[i] == g && sp->room[l->room[i]].code == sp->seg[g].from) st = i;
+            for (i = 0; i < n && st < 0; i++) if (l->grp[i] == g && col[i] < 0) st = i;
+            if (st < 0) break;
+            col[st] = ncol; q[nq++] = st;
+            while (h < nq)
+                for (i = q[h++], d = 0; d < sp->ndoor; d++)
+                    if ((j = other_end(l, d, i)) >= 0 && col[j] < 0) { col[j] = col[i] + 1; q[nq++] = j; }
+            for (i = 0; i < nq; i++) if (col[q[i]] >= ncol) ncol = col[q[i]] + 1;
+        }
+        for (c = 0; c < ncol; c++) for (i = k = 0; i < nq; i++) if (col[q[i]] == c) pos[q[i]] = k++;
+        for (s = 0; s < 6; s++) {   /* each column ordered by its neighbours' places in the column before (then after, back) */
+            int dir = s & 1 ? -1 : 1;
+            for (c = dir > 0 ? 1 : ncol - 2; c >= 0 && c < ncol; c += dir) {
+                for (i = k = 0; i < nq; i++) {
+                    int r = q[i], cnt = 0;
+                    float sum = 0;
+                    if (col[r] != c) continue;
+                    for (d = 0; d < sp->ndoor; d++)
+                        if ((j = other_end(l, d, r)) >= 0 && col[j] == c - dir) { sum += (float)pos[j]; cnt++; }
+                    key[r] = cnt ? sum / (float)cnt : (float)pos[r];
+                    m[k++] = r;
+                }
+                for (i = 1; i < k; i++) {   /* (insertion sort: by key, then the place it had) */
+                    int t = m[i], a = i;
+                    for (; a > 0 && (key[m[a - 1]] > key[t] || (key[m[a - 1]] == key[t] && pos[m[a - 1]] > pos[t])); a--) m[a] = m[a - 1];
+                    m[a] = t;
+                }
+                for (i = 0; i < k; i++) pos[m[i]] = i;
+            }
+        }
+        b[0] = b[1] = 0x7FFFFFFF; b[2] = b[3] = -0x7FFFFFFF;
+        for (i = 0; i < nq; i++) {   /* each column centred on the group's middle */
+            int r = q[i], cnt = 0;
+            for (j = 0; j < nq; j++) cnt += col[q[j]] == col[r];
+            l->x[r] = col[r] * PX;
+            l->y[r] = pos[r] * PY - (cnt - 1) * PY / 2;
+            if (l->x[r] < b[0]) b[0] = l->x[r];
+            if (l->y[r] < b[1]) b[1] = l->y[r];
+            if (l->x[r] + SP_NODE_W > b[2]) b[2] = l->x[r] + SP_NODE_W;
+            if (l->y[r] + SP_NODE_H > b[3]) b[3] = l->y[r] + SP_NODE_H;
+        }
+        if (!nq) { b[0] = 1; b[2] = 0; continue; }
+        gw[g] = b[2] - b[0]; gh[g] = b[3] - b[1];
+        area += (gw[g] + SP_GROUP_GAP) * (gh[g] + SP_GROUP_GAP);
+        if (gw[g] > maxw) maxw = gw[g];
+    }
+    for (rowmax = 1; rowmax * rowmax < 2 * area; rowmax++) {}   /* the rows: about twice as wide as the map is high */
+    if (rowmax < maxw) rowmax = maxw;
+    for (g = 0; g <= sp->nseg; g++) {   /* the groups in order, left to right, a new row when one is full */
+        int* b = l->box[g], dx, dy;
+        if (b[0] > b[2]) continue;
+        if (sx && sx + gw[g] > rowmax) { sx = 0; sy += rowh + SP_GROUP_GAP; rowh = 0; }
+        dx = sx - b[0]; dy = sy - b[1];
+        for (i = 0; i < n; i++) if (l->grp[i] == g) { l->x[i] += dx; l->y[i] += dy; }
+        b[0] += dx; b[2] += dx; b[1] += dy; b[3] += dy;
+        sx += gw[g] + SP_GROUP_GAP;
+        if (gh[g] > rowh) rowh = gh[g];
+        if (b[2] > l->w) l->w = b[2];
+        if (b[3] > l->h) l->h = b[3];
+    }
+    for (g = sp->nseg + 1; g <= SP_SEGS; g++) l->box[g][0] = 1;   /* (none) */
+}
+
+/* breadth first over the rooms: via[] the door that reached each first; a second pass with the ways back that open
+   from the other side (the first may not find one without them) */
+int spoiler_route(const Spoiler* sp, unsigned short a, unsigned short b, short* path, int max)
+{
+    short via[SP_ROOMS];
+    int q[SP_ROOMS], ia = room_idx(sp, a), ib = room_idx(sp, b), pass, i, n;
+    if (ia < 0 || ib < 0) return -1;
+    if (ia == ib) return 0;
+    for (pass = 0; pass < 2; pass++) {
+        int h = 0, t = 0;
+        for (i = 0; i < sp->nroom; i++) via[i] = -2;
+        via[ia] = -1;
+        q[t++] = ia;
+        while (h < t && via[ib] == -2) {
+            int r = q[h++];
+            for (int d = 0; d < sp->ndoor; d++) {
+                const SpDoor* e = &sp->door[d];
+                int j;
+                if (e->from != sp->room[r].code || (e->flags & SPD_SELF) || (!pass && (e->flags & SPD_OTHER_SIDE)) || (j = room_idx(sp, e->to)) < 0 || via[j] != -2) continue;
+                via[j] = (short)d;
+                q[t++] = j;
+            }
+        }
+        if (via[ib] == -2) continue;
+        for (n = 0, i = ib; via[i] >= 0; i = room_idx(sp, sp->door[via[i]].from)) n++;
+        if (n > max) return -1;
+        for (i = ib, t = n; via[i] >= 0; i = room_idx(sp, sp->door[via[i]].from)) path[--t] = via[i];
+        return n;
+    }
+    return -1;
+}

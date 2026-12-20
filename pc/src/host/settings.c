@@ -9,6 +9,7 @@
 #include "actors.h"
 #include "tps.h"
 #include "cheat.h"
+#include "hub.h"
 #include "menu_mouse.h"
 #include "bindings.h"
 #include "modern.h"
@@ -22,6 +23,7 @@
 #include "touch.h"
 #include "prof.h"
 #include "../net/update.h"
+#include "../import/chd.h"
 #include "../audio/audio.h"
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -192,6 +194,12 @@ static const char* size_name(int v, char* b, int n)
 }
 static const char* interp_off(void) { return g_config.interpolate ? NULL : "Turn on Smoother Motion."; }
 static const char* fullscreen_on(void) { return g_config.fullscreen ? "Only in windowed mode." : NULL; }
+static const char* scale_set(void) { return g_config.scale ? "Set Internal Resolution to Auto." : NULL; }
+/* the benchmark and Recommended Settings (pc/glue/bench_glue.c): screens at the title menu */
+void bench_request(int what);
+static void bench_run(void) { bench_request(1); }
+static void rec_open(void) { bench_request(2); }
+static const char* title_only(void) { return pc_in_game() ? "Only at the title screen." : g_coop.state != COOP_OFF ? "Not during a co-op session." : NULL; }
 /* Display mode: windowed / borderless / exclusive over fullscreen + fullscreen_exclusive (F11 flips
    only the first, so it returns to the kind chosen last) */
 static int dmode_get(void) { return !g_config.fullscreen ? 0 : g_config.fullscreen_exclusive ? 2 : 1; }
@@ -270,6 +278,9 @@ static void subs_set(int v) { g_subtitles = subs_at(v) < 0 ? 0 : 2 + subs_at(v);
 static const char* subs_name(int v, char* b, int n) { snprintf(b, n, "%s", subs_at(v) < 0 ? tr("Off") : lang_names[subs_at(v)]); return b; }
 static const char* subs_locked(void) { return subs_n() < 2 ? "No language with subtitles is installed." : NULL; }
 static const char* rifle_locked(void) { return biorand_active() ? "Required by BioRand." : NULL; }
+/* "Check For Updates" under RecompLauncher (net/update.h update_launcher): Off and locked; recvx.ini keeps the choice */
+static int updates_get(void) { return update_launcher() ? UPD_SET_OFF : g_config.update_check; }
+static const char* updates_locked(void) { return update_launcher() ? "RecompLauncher keeps this up to date." : NULL; }
 /* "You appear as": positions in the menus' list (actors.c, without event doubles) */
 static int chr_get(void) { int o = pc_biorand_appear(-1); return appear_pos(o >= 0 ? o : g_coop.chr); }   /* (BioRand's pick of this game shown) */
 static void chr_set(int v) { g_coop.chr = appear_at(v); pc_biorand_appear_drop(); }
@@ -284,6 +295,10 @@ static void claire_set(int v) { g_appear_own[0] = appear_at(v); pc_biorand_appea
 static void chris_set(int v) { g_appear_own[1] = appear_at(v); pc_biorand_appear_drop(); }
 /* saves: the memory card's copied into the native folder (as the first native start does) */
 static void import_card(void) { save_import_card(); }
+/* "Convert Disc Image to ISO": the game's disc a CHD (cdvd.c); the title opens the conversion (glue/chd_menu.c) */
+static void chd_convert(void) { __atomic_store_n(&g_chd_iso.request, 1, __ATOMIC_RELEASE); }
+static int chd_shown(void) { return cdvd_is_chd(); }
+static const char* chd_locked(void) { return pc_in_game() ? "Only at the title screen." : g_coop.state != COOP_OFF ? "Not during a co-op session." : NULL; }
 static const char* in_session(void) { return g_coop.state != COOP_OFF ? "Not during a co-op session." : NULL; }
 /* at the title and in the lobby until the game starts; then enemies may run in either game (Shared Enemy Control) */
 static const char* in_session_game(void) { return coop_session_game() ? "Not during a co-op session." : NULL; }
@@ -448,14 +463,22 @@ const Setting g_settings[] = {
       .help = "A graph of the time each frame takes, and what it is spent on, in the top right corner." },
     { SP_DISPLAY, "Aspect Ratio", V(g_config.aspect), 0, 2, 1, aspects, .help = "Widescreen shows more at the sides. Menus and 2D artwork stay centered at 4:3.", .group = "PICTURE" },
     { SP_DISPLAY, "Internal Resolution", V(g_config.scale), 0, 8, 1, .name = scale_name, .help = "Set how sharply the game is drawn. Auto adjusts to your window size." },
+    { SP_DISPLAY, "Dynamic Resolution", V(g_config.dyn_res), 0, 1, 1, .locked = scale_set,
+      .help = "Lower the internal resolution while the graphics card cannot keep up, and raise it again when it can. Only with Internal Resolution Auto." },
     { SP_DISPLAY, "Anti-Aliasing", V(g_config.anti_aliasing), 0, 2, 1, (const char* const[]){ "Off", "FXAA", "SMAA" },
       .help = "Smooth the jagged edges of 3D scenes. Text and menus stay sharp. SMAA keeps more detail than FXAA. Requires Hardware 3D Rendering." },
     { SP_DISPLAY, "Dithering", V(g_config.dithering), 0, 2, 1, (const char* const[]){ "Off", "On", "Deband" },
       .help = "Reduce color banding in dark areas, fog and light gradients of 3D scenes. Deband also smooths steps in the textures. Text and menus stay unchanged. Requires Hardware 3D Rendering." },
     { SP_DISPLAY, "Smoother Motion", V(g_config.interpolate), 0, 1, 1, .help = "Smooth motion between game frames. Adds a small input delay." },
+    { SP_DISPLAY, "Smoother Motion Rate", V(g_config.interp_rate), 0, 1, 1, (const char* const[]){ "60 FPS", "Display Rate" }, .locked = interp_off,
+      .help = "60 FPS shows a new image about 60 times a second (every second refresh at 120 Hz) and needs less graphics power. Display Rate shows one every refresh." },
+    { SP_DISPLAY, "Adaptive Smoother Motion", V(g_config.interp_adaptive), 0, 1, 1, .locked = interp_off,
+      .help = "Show fewer in-between images, evenly spaced, while the graphics card cannot make them in time. More come back when it can." },
     { SP_DISPLAY, "Smooth Menus", V(g_config.menu_smooth), 0, 1, 1, .locked = interp_off,
       .help = "Smooth menu movement and improve menu response. Off keeps the original menu frame rate." },
     { SP_DISPLAY, "Motion Trails", V(g_config.frame_blend), -1, 1, 1, onoff_auto, .help = "Add the original motion trails. Auto turns them off when Smoother Motion is on." },
+    { SP_DISPLAY, "Item Glint", V(g_config.item_glint), 0, 1, 1, (const char* const[]){ "Original", "Brighter" },
+      .help = "Make items on the floor glint twice as often, so they are easier to spot. Original keeps the original glint." },
     { SP_DISPLAY, "Cutscene Bars", V(g_config.cinema_bars), 0, 2, 1, modes3, .help = "Keep cutscene bars at 4:3, extend them across the screen, or hide them. Fades always fill the screen.", .group = "WIDESCREEN" },
     { SP_DISPLAY, "Camera Vignette", V(g_config.screen_filter), 0, 2, 1, modes3, .help = "Keep darkened camera edges at 4:3, extend them across the screen, or hide them." },
     { SP_DISPLAY, "Screen Effects", V(g_config.screen_effects), 0, 2, 1, modes3, .help = "Keep overlays at 4:3, extend them, or hide them. The oil pressure puzzle remains visible." },
@@ -509,9 +532,14 @@ const Setting g_settings[] = {
       .help = "Use the texture pack's font. Applies to text loaded after this change." },
     { SP_DISPLAY, "HD Menus", V(g_config.hd_textures_ui), 0, 1, 1,
       .help = "Allow redesigned menus and artwork from the texture pack. Off keeps replacements faithful to the original." },
+    { SP_DISPLAY, "Recommended Settings", NULL, .flags = SET_ACTION, .apply = rec_open, .locked = title_only, .group = "PERFORMANCE",
+      .help = "Measure your graphics card and show the graphics settings it runs smoothly. Nothing changes until you confirm." },
+    { SP_DISPLAY, "Run Benchmark", NULL, .flags = SET_ACTION, .apply = bench_run, .locked = title_only,
+      .help = "Visit demanding rooms with your current settings for about 3 minutes and save a report for bug reports. Your saves and settings stay unchanged." },
 
     { SP_GAMEPLAY, "Skip Intro", V(g_config.skip_intro), 0, 1, 1, .flags = SET_RESTART, .group = "GENERAL", .help = "Go straight to the title screen. Off lets you skip each logo and movie with a button press." },
     { SP_GAMEPLAY, "Check For Updates", V(g_config.update_check), 0, 2, 1, (const char* const[]){ "Off", "Ask to Install", "Notify Only" }, .apply = update_start,
+      .get = updates_get, .locked = updates_locked,
       .help = "Check for a newer game version at startup. Ask to Install offers to download and install it on the title screen; Notify Only just shows it there." },
     { SP_GAMEPLAY, "Menu Style", NULL, 0, 2, 1, (const char* const[]){ "Legacy", "Standard", "Redesigned" }, .get = style_get, .set = style_set,
       .count = style_count,
@@ -534,6 +562,8 @@ const Setting g_settings[] = {
     { SP_GAMEPLAY, "Zombie Decapitation", V(g_config.head_blowoff), 0, 1, 1, .help = "Allow zombie heads to burst." },
     { SP_GAMEPLAY, "Stack Rifle Ammo", V(g_config.rifle_stack), 0, 1, 1, .locked = rifle_locked,
       .help = "Combine rifle and assault rifle ammo in your inventory. Off keeps each pickup separate." },
+    { SP_GAMEPLAY, "Convert Disc Image to ISO", NULL, .flags = SET_ACTION, .apply = chd_convert, .shown = chd_shown, .locked = chd_locked,
+      .group = "DISC IMAGE", .help = "Write the CHD disc image as an ISO into the game's data folder and play from the ISO from the next start. Loading from a CHD is slower and can lead to reading issues." },
     { SP_GAMEPLAY, "Save System", V(g_config.save_system), 0, 1, 1, save_systems,
       .help = "Separate Files allows unlimited saves; Memory Card uses the original 15 saves. Applies next time you save.", .group = "SAVES" },
     { SP_GAMEPLAY, "Import Memory Card Saves", NULL, .flags = SET_ACTION, .apply = import_card,
@@ -649,6 +679,8 @@ const Setting g_settings[] = {
     { SP_TPS, "Move While Aiming", V(g_tps.aim_walk), 0, 1, 1, .help = "Walk slowly while aiming, attacking or reloading instead of standing still." },
     { SP_TPS, "Gamepad Controls", V(g_tps.pad_modern), 0, 1, 1, tps_pad_names, .group = "GAMEPAD",
       .help = "Modern uses the left stick to move and the right to look and aim. Classic uses tank controls." },
+    { SP_TPS, "Gamepad Camera Style", V(g_tps.pad_free_cam), 0, 1, 1, free_cam_names,
+      .help = "Behind Character turns you with the sticks and keeps the camera behind you. Free Camera lets the right stick turn the camera independently. Modern controls only." },
     { SP_TPS, "Horizontal Camera Speed", V(g_tps.pad_sens_x), 10, 300, 5, .fmt = "%d%%", .help = "Set horizontal camera speed. At 100%, a full stick turn covers 180 degrees per second." },
     { SP_TPS, "Vertical Camera Speed", V(g_tps.pad_sens_y), 10, 300, 5, .fmt = "%d%%" },
     { SP_TPS, "Stick Aiming Speed", V(g_tps.pad_aim_sens), 10, 200, 5, .fmt = "%d%%", .help = "Adjust right stick speed while aiming, relative to normal camera speed." },
@@ -790,6 +822,7 @@ const char* settings_locked(const Setting* s)
 {
     const char* r = s->locked ? s->locked() : NULL;
     if (!r && (s->flags & SET_GAME_ONLY) && !pc_in_game()) r = "Start or load a game first.";
+    if (!r && s->page == SP_EXTRAS && pc_hub_on()) r = "Not in the hub.";   /* the cheats and tools (HUB.md 5.2b) */
     return r ? tr(r) : r;
 }
 

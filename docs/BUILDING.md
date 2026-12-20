@@ -317,8 +317,8 @@ objects are unchanged; `pc/src/host/android.c` is only built there):
   `ACTION_OPEN_DOCUMENT`); `RecvxActivity` takes its persistable read permission, `recvx.ini` keeps
   the URI. `pc_fopen` opens such a URI through `android.c`: one descriptor per URI
   (`ContentResolver.openFileDescriptor`, through SDL), each `FILE*` with its own position
-  (`funopen64` over `pread`), so the disc, the audio streams and the movie player read at once as
-  from a path.
+  (`funopen64` over `pread`), so the disc (an ISO or a CHD, `import/chd.c`), the audio streams and the movie
+  player read at once as from a path.
 - **Log and crashes.** The log is always on (`recvx.log`) and goes to logcat (tag `recvx`); a crash
   writes `recvx-crash.log` with the frame chain as `libmain.so+offset`, then the system's handler
   writes its tombstone.
@@ -357,19 +357,24 @@ cmake --build build-server
 On Linux it is linked statically by default (`RECVX_SERVER_STATIC=ON`). A container build is
 in `pc/server/Dockerfile`, a systemd user unit in `pc/server/recvx-server.service`.
 
+The co-op hub server `recvx-hub` ([HUB.md](HUB.md) section 2) builds the same way from `pc/hub`
+(`cmake -S pc/hub -B build-hub -DCMAKE_BUILD_TYPE=Release`; static with `RECVX_HUB_STATIC=ON`, the default), with
+`recvx-hub-client` (status, status-json, oper, hello, `load N`), `pc/hub/Dockerfile` and `pc/hub/recvx-hub.service`.
+
 ## Release packages
 
 `pc/tools/package.sh OUT_DIR [--linux build] [--windows build-win] [--linux64 build64] [--windows64 build-win64]
-[--linuxarm64 build-arm64] [--windowsarm64 build-winarm64] [--server build-server]` packs finished builds into the release archives, named after the version in the
+[--linuxarm64 build-arm64] [--windowsarm64 build-winarm64] [--server build-server] [--hub build-hub]` packs finished builds into the release archives, named after the version in the
 top-level `CMakeLists.txt` (`project(recvx_pc VERSION ...)`):
 
 | Archive | Contents |
 |---|---|
-| `recvx-enhanced-port-VER-linux-i686.tar.gz` | `recvx` (stripped), README, LICENSE, THIRD_PARTY_NOTICES, CHANGELOG, `docs/USER_GUIDE.md`, `licenses/`, empty `mods/` and `mods/textures/` (each with a short README.txt) |
+| `recvx-enhanced-port-VER-linux-i686.tar.gz` | `recvx` (stripped), README, LICENSE, THIRD_PARTY_NOTICES, CHANGELOG, `docs/USER_GUIDE.md`, `recomplauncher.json`, `licenses/`, empty `mods/` and `mods/textures/` (each with a short README.txt) |
 | `recvx-enhanced-port-VER-windows-x86.zip` | `recvx.exe` (stripped), the same docs and folders |
 | `recvx-enhanced-port-VER-linux-x86_64.tar.gz`, `...-windows-x64.zip` | the experimental [64-bit builds](#64-bit-configuration), as above (`x86_64-w64-mingw32-strip`: `WIN64_STRIP` or `$MINGW_PREFIX/bin`) |
 | `recvx-enhanced-port-VER-linux-arm64.tar.gz`, `...-windows-arm64.zip` | the experimental [arm64 builds](#arm64), as above (`aarch64-linux-gnu-strip`: `ARM64_STRIP`, `strip` on an arm64 machine; `aarch64-w64-mingw32-strip`: `WINARM64_STRIP` or `$LLVM_MINGW/bin`) |
 | `recvx-server-VER-linux-x86_64.tar.gz` | `recvx-server` (static), `recvx-client`, example config, systemd unit, `docs/SERVER.md`, `licenses/` |
+| `recvx-hub-VER-linux-x86_64.tar.gz` | `recvx-hub` (static), `recvx-hub-client`, example config, systemd unit, `docs/HUB.md`, `docs/SERVER.md`, `licenses/` |
 | `...-linux-i686-debug.tar.gz`, `...-windows-x86-debug.zip` (and the 64-bit ones) | the unstripped binaries, for `addr2line` on crash-log addresses (Android's `...-android-arm64_experimental-debug.tar.gz`, the unstripped `libmain.so`, comes from the [Android job](#the-android-job)); in CI they stay in each build job's artifacts and are not published on the release page |
 
 It also writes `RELEASE_NOTES.md` (this version's CHANGELOG section, requirements and first start,
@@ -386,19 +391,31 @@ fails until it is there and in `THIRD_PARTY_NOTICES.md`.
 `recvx --version` and `recvx-server --version` print the version plus `git describe` as of the
 last CMake configure.
 
+`recomplauncher.json` (repository root) describes the game to [RecompLauncher](https://recomplauncher.com)
+(docs/USER_GUIDE.md "RecompLauncher"; the format: RecompLauncher's `docs/DEVELOPERS.md`). `package.sh` puts it at the
+top of every game archive, next to the program; the launcher reads it only from there. Keep it in step with the
+program: ctest `launcher_manifest` checks it against the sources (the options it passes, the `recvx.ini` keys and
+ranges of its settings rows, every path under `{data}`) and runs `package.sh` on made-up builds to find it in each
+archive. The schema check needs the network:
+`uvx check-jsonschema --schemafile https://recomplauncher.com/schema/recomplauncher.json recomplauncher.json`.
+The launcher picks the archive for a PC by the words in its name (system, then `x64`/`x86_64` or `arm64`), so the
+names in [Archive names and the updater](#archive-names-and-the-updater) suit it as they are: 64-bit Windows and Linux
+get the 64-bit archives, arm64 Linux the arm64 one; `-debug` and `server` archives and the APK are never taken for a PC.
+
 ## Continuous integration
 
 `.github/workflows/build.yml` runs on pushes to `main`, pull requests, `v*` tags and by hand:
 `linux-i686` (Ubuntu 24.04, GCC 13 multilib and the `:i386` SDL backend libraries; build, tests,
 package), `windows-x86` (cross build with Ubuntu's `mingw-w64` POSIX-thread GCC; package) and
-`server` (standalone build, `rdv_paths`/`rdv_nat`/`rdv_handover`, package), plus the experimental
+`server` (standalone builds of `pc/server` and `pc/hub`, `rdv_paths`/`rdv_nat`/`rdv_handover`, the `hub` tests,
+both packages), plus the experimental
 [64-bit jobs](#the-64-bit-jobs) and the [Android job](#the-android-job). A `v*` tag whose version matches
 `CMakeLists.txt` (`v0.1.0`, or `v0.1.0-rc1`) also creates a GitHub release with the archives,
 `SHA256SUMS` and the generated notes; `-rc` tags and 0.x versions are marked as pre-releases. The release fails
 when `CHANGELOG.md` has no text under `## VER` (see [Release packages](#release-packages)).
 
 The Linux jobs run every test that needs no disc, the Python ones too (`python3-numpy`, `python3-pil` for
-`tools_re4`), but not the three timing-sensitive server tests. The `server` job runs those. Ubuntu 24.04 forbids
+`tools_re4`), but not the three timing-sensitive server tests nor `hub_load`/`hub_cli`. The `server` job runs those. Ubuntu 24.04 forbids
 unprivileged user namespaces through AppArmor, which `rdv_nat` needs (it then skips itself): the job sets
 `kernel.apparmor_restrict_unprivileged_userns=0` and loads the `veth`, `netem` and nftables modules first. Where
 `unshare -rn` then works it sets `RDV_NAT_REQUIRED=1`, which turns a skip into a failure; where it does not, the
@@ -489,6 +506,7 @@ its Java copied into `android/` (see [Android](#android); ctest `sdl_java` check
 | `RECVX_VENDORED_SDL` | `ON` | build SDL 3 from source and link it statically; `OFF` uses a system SDL3 (32-bit) package |
 | `RECVX_GLIBC_COMPAT` | `ON` (Linux) | run on glibc 2.34 and newer (see above) |
 | `RECVX_SERVER_STATIC` | `ON` (Linux) | link `recvx-server` statically |
+| `RECVX_HUB_STATIC` | `ON` (Linux) | link `recvx-hub` statically |
 | `RECVX_LAYOUT_PAD` | `0` | test aid: bytes of padding before all code and data, for `pc/tools/layout_check.sh` (see [ARCHITECTURE.md](ARCHITECTURE.md#determinism)) |
 | `RECVX_GLES` | `ON` on Android, else `OFF` | OpenGL ES 3.0 in place of desktop OpenGL 3.3 core by default: `host.c` asks SDL for an ES context ([Android](#android)); elsewhere `RECVX_GLES=0/1` or `--gles` choose at run time either way ([ARCHITECTURE.md](ARCHITECTURE.md#opengl-es)) |
 | `RECVX_VU_PORTABLE` | `OFF` | test aid: the VU's plain C path in place of SSE2 (x86) or NEON (arm64), for comparing it with the i686 build (see [ARCHITECTURE.md](ARCHITECTURE.md#determinism-across-architectures)) |
@@ -528,19 +546,24 @@ more):
 | `mc` | (Linux) Memory Card mode saves through a temporary file: killed mid-save, a failed write, a save naming no room |
 | `movie_fuzz`, `movie_fuzz_disc`, `chd_fuzz`, `inflate_fuzz`, `brstm_fuzz`, `cvxm_fuzz`, `zip_fuzz`, `dds_fuzz` | (Linux, ASan + UBSan, `ctest -L fuzz`) the file parsers: hand-built regressions, then a fixed number of mutations of synthetic seeds; `movie_fuzz_disc` mutates a movie of the disc (disc) |
 | **Menus, settings, texts** | |
-| `bindings` | control bindings: defaults, rebinding, ini format, a virtual SDL gamepad |
+| `bindings` | control bindings: defaults, rebinding, ini format, a virtual SDL gamepad, the key that closed a text field no press after it |
 | `modern` | modern controls' direction math: camera + stick to angle, the cut hold |
 | `settings` | every `recvx.ini` key has a row in the settings table or is listed |
 | `menu_layout`, `menu_layout_selftest` | the new menu's tree: every settings row placed exactly once; and that the check catches a broken one |
 | `menu_help`, `menu_tr` | every row of the new menu has a help line; every text it shows is translated into every language |
+| `launcher_manifest` | (not Windows) `recomplauncher.json` against the sources, and at the top of every archive `package.sh` makes ([Release packages](#release-packages)); it sets none of the keys that mark `recvx.ini` as the game's own |
+| `recommend` | the first start's recommended settings: an existing `recvx.ini` (every combination of the six touched keys) is never changed, a launcher's partial one only in the keys it left out, a fresh install all; the model's picks for a weak, the reference and a strong GPU |
+| `recommend_check` | (disc, `RECVX_ISO`) the same with the real game: a fresh start detects, 64 existing files stay byte for byte, a launcher's keys are kept; the in-game benchmark leaves the save folder byte for byte and writes its report (`pc/tools/recommend_check.sh`) |
+| `room_ambience_check` | (disc, `RECVX_ISO`) a room's background sound starts although the room before still faded its own out at the door: Chris's airport office into the submarine dock, the palace passage's stairs into the residence's front garden (`pc/tools/room_ambience_check.sh`, `sdfunc.c PcStopFadingBgSe`) |
+| `hd_pack_dir_check` | (disc, `RECVX_ISO`) where an HD pack is found: beside the program, and started by RecompLauncher in its data folder, else beside the program (`pc/tools/hd_pack_dir_check.sh`) |
 | `textgrid` | the new menu's character grid for text fields |
 | `lang` | our translations against their languages' game fonts (no missing letter), as `tr()` reads them from the executable |
 | `changelog` | WHAT'S NEW's lines: a made-up changelog and the real one, nothing the game's font cannot draw; the CMake version's section (`## VER`) has text, as a release needs |
 | `appear` | the "You appear as" model list |
 | `variants`, `emodel` | enemy variants (the built-in table, `mods/enemies.ini`); "Enemy Models": categories, choices, picks, ini keys |
-| `cast` | the cutscene cast randomizer's picks and the voice lines |
+| `cast` | the cutscene cast randomizer's picks and the voice lines; which hand pieces of the original character are hidden on a model drawn in its place (`cast_piece_hide`) |
 | `voice_curation` | `pc/tools/voice_curation.py` on a made-up file |
-| `voice_plan`, `voice_plan_game` | `recvx --voice-plan`: refused without a disc; with it the plan's shape, and a few scenes run headless against it (disc) |
+| `voice_plan`, `voice_plan_game` | `recvx --voice-plan`: refused without a disc; with it the plan's shape, the voice tool's joined sets (each said as ONE line, its later parts quiet) over several seeds and casts (also "All models": a speaker drawn as a monster makes its sounds once per set), with `RECVX_TEST_MODS=<mods folder with import/umbrella, darkside>` also with the imported models and lines; and a few scenes run headless against the plan, a joined set's later parts quiet in the game too, also after a monster's sounds (0030, "All models") (disc) |
 | `placer`, `devcine` | the `--dev` object placer's file; the `--dev` cutscene log |
 | **BioRand, updater** | |
 | `biorand_dl`, `biorand_dl_install` | the BioRand CLI download: SHA-256, the release JSON, the URL allowlist; (Linux) the whole install from a made-up release |
@@ -553,6 +576,12 @@ more):
 | `coop_fuzz` | (Linux, ASan + UBSan) the co-op receive side, 3 M mutated datagrams |
 | `net` | co-op UDP socket and port mapping start/stop |
 | `rdv`, `rdv_client` | co-op server protocol, server core and client state machine |
+| `hub` | the co-op hub protocol (`hub_proto.c`: every message round trip and exact-size refusal, handshake keys, IDs and suffixes, cards, handoff seal/open and tampering) and the hub server core (`pc/hub`) on a fake network and clock: handshake (bad signature, cookie, version, name, replay, a repeated AUTH), the amplification rule over every clear reply, halls (automatic placement, all full, switches, reloads of `halls` / `players_per_hall`, per-hall metrics), roster, interest management, pose bounds and speed, list filters, proposals (every time-out, cooldown, busy, gone, re-handoff), moderation and the ban file, budgets, the config against the example, log privacy |
+| `hub_fuzz` | (Linux, ASan + UBSan) the hub protocol and core, both directions, 300,000 inputs (~5 s) |
+| `hub_sim` | (Linux, ASan + UBSan) the hub core's bookkeeping (sessions, halls, games, proposals, counters, `halls_min`) under 240 simulated clients doing everything at once, 3 % loss, reloads; 300,000 steps (~5 s); `sim_hub STEPS SEED 1` also checks that no proposal waits forever |
+| `hub_cli` | (Linux) the `recvx-hub` binary end to end in a rootless network namespace: key file, config, STATUS/OPER, ban file, SIGHUP, SIGTERM (~5 s; skipped without user namespaces) |
+| `hub_load` | (Linux) 200 fake players at 15 Hz in 7 halls for 5 minutes against a local `recvx-hub` in a rootless network namespace: no session lost, CPU < 10 % of a core, RSS < 32 MB, pose age p99 < 100 ms, no drops (`HUB_LOAD_SECS` shortens it; skipped without user namespaces) |
+| `hub_client`, `hub_handoff` | the co-op hub client (docs/HUB.md) against the real hub core (the honest paths) and an in-test hub that lies (the hostile ones) on a fake network and clock: handshake, loss, reorder, duplicates, hub restart, NAT rebinding, stale session, version mismatch, hostile values, ghost interpolation, the fake players; two clients through join request and invite, a hub that tampers with the handoff |
 | `rdv_fuzz` | (Linux) parser and state machines under AddressSanitizer/UBSan |
 | `rdv_paths` | (Linux) a local server and two test clients: punched, relayed, passwords, loss (~45 s) |
 | `rdv_nat` | (Linux) NAT types, delay and loss in rootless network namespaces (~45 s); skipped where user namespaces are not allowed, a failure then with `RDV_NAT_REQUIRED=1` (CI's server job) |
@@ -562,10 +591,19 @@ more):
 | `asm2c_ptr` | asm2c's operand registers as C pointers |
 | `licenses` | every dependency CMake fetches has its licence text in the build's `licenses/` (which `package.sh` ships), every text is listed in `THIRD_PARTY_NOTICES.md` |
 | `sdl_java` | `android/`'s copy of SDL's Java matches the fetched SDL's version and keeps our `recvx:` lines (the Android build stops on a mismatch, see [Android](#android)) |
-| `tools_py`, `tools_re4` | the map tools' own Python tests (`pc/tools`, `pc/tools/re4`, no disc); `tools_re4` needs numpy and Pillow and is left out without them |
+| `hub_room` | the co-op hub's room RM_1900 made from a room file (a synthetic one): the entry script BgmOn2 3 and the enemies and items hidden, the frame script ended, only stairs left as triggers, the effects its scripts switch listed, nothing else changed; the lobby's light on a room with RM_5820's counts (ambients, the flicker a pulse, the fog, the vignette); files it cannot change refused; the PRS wrap round trip; nothing served while the hub is off |
+| `hub_walk` | (Linux, the disc, a rootless network namespace) the hub hall's walkable floor against `hub_hall.h`'s bounds in game (`pc/tools/hub_walk_check.sh`, docs/HUB.md 6.4): 16 walks (the arcade passages through the niche under the landing, the colonnades' gaps, behind the pillars, the lanes, the stairs' front, the entrance wall, the gallery) each reach their line and are never put back on a spawn point |
+| `tools_py`, `tools_re4` | the map tools' own Python tests (`pc/tools`, `pc/tools/re4`, no disc; `test_hub_room.py`: `hub_hall.h`'s boxes and 32 spawn points, with `RECVX_ISO` every spawn point clear of the hub room's walls; and the parked RPD hall recreation's budgets, entries, triggers and camera coverage; `test_perf_bench.py`: the performance benchmark's comparison on synthetic runs and its reading of the in-game benchmark's CSV); `tools_re4` needs numpy and Pillow and is left out without them |
 
-`ctest -E 'rdv_paths|rdv_nat|rdv_handover'` leaves out the timing-sensitive server tests (CI runs them in its
-`server` job only). Determinism and rendering comparisons that need the disc image and a GPU are described in
+Not ctests (they need the disc image, a GPU and more): `pc/tools/hands_check.sh OUT` (with a Darkside Chronicles import,
+`DSC_IMPORT`, or its disc, `DSC_DISC`; `RECVX_BIN` for the x86_64 build) plays the player, the cutscene double and the
+cutscene cast as imported models with hands of their own and fails when an original character's hand piece is drawn
+with them (the test aid `RECVX_HANDS_CHECK`); the other `pc/tools/*_check.sh` are described on the pages of their
+features. `pc/tools/perf_bench.py` (suites `quick`, `full`, `android`; `bench BIN_A BIN_B`, `compare RUN_A RUN_B`) is the
+performance regression benchmark: [DEV_TOOLS.md](DEV_TOOLS.md#performance-benchmark-pctoolsperf_benchpy).
+
+`ctest -E 'rdv_paths|rdv_nat|rdv_handover|hub_load|hub_cli'` leaves out the timing-sensitive server tests (CI runs
+them in its `server` job only). Determinism and rendering comparisons that need the disc image and a GPU are described in
 [ARCHITECTURE.md](ARCHITECTURE.md#determinism).
 
 ## Compiler warnings

@@ -12,15 +12,18 @@
 #include "../net/rdv_proto.h"
 #include "../net/biorand_dl.h"
 #include "../net/update.h"
+#include "../net/hub_client.h"
 #include "biorand_opts.h"
 #include "biorand.h"
 #include "../import/import.h"
+#include "../import/chd.h"
 #include "lang.h"
 #include "weapons.h"
 #include "devcine.h"
 #include "changelog.h"
 #include "enemymdl.h"
 #include "touch.h"
+#include "recommend.h"
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -104,6 +107,7 @@ static const struct { const char* key; int* val; int lo, hi; } keys[] = {
     { "no_ink_ribbon", &g_config.no_ink_ribbon, 0, 1 },   /* typewriters save without an ink ribbon (co-op: the host's) */
     { "extra_objects", &g_config.extra_objects, 0, 1 },   /* extra item boxes and blue herb planters (co-op: the host's) */
     { "biorand_item_models", &g_config.item_models, 0, 1 },   /* BioRand item spots show the new item's ground model (each player's own) */
+    { "item_glint", &g_config.item_glint, 0, 1 },       /* 1 pickups glint twice as often, 0 as the original (each player's own) */
     { "break_free", &g_config.break_free, 0, 2 },         /* breaking free from a grab pushes every enemy around (co-op: the host's) */
     { "save_system", &g_config.save_system, 0, 1 },     /* 0 native files, 1 memory card */
     { "update_check", &g_config.update_check, 0, 2 },  /* 0 off, 1 ask to install (the old "on"), 2 notify only: the newest version once per start (net/update.h) */
@@ -113,6 +117,8 @@ static const struct { const char* key; int* val; int lo, hi; } keys[] = {
     { "hd_textures_font", &g_config.hd_textures_font, 0, 1 },
     { "hd_textures_ui", &g_config.hd_textures_ui, 0, 1 },
     { "interpolate", &g_config.interpolate, 0, 1 },
+    { "interpolate_rate", &g_config.interp_rate, 0, 1 },       /* 0 60 FPS (the default, also without the key), 1 Display Rate */
+    { "interpolate_adaptive", &g_config.interp_adaptive, 0, 1 },
     { "smooth_menus", &g_config.menu_smooth, 0, 1 },
     { "frame_blend", &g_config.frame_blend, -1, 1 },
     { "coop_port", &g_coop.port, 1, 65535 },
@@ -137,7 +143,9 @@ static const struct { const char* key; int* val; int lo, hi; } keys[] = {
     { "coop_skip_detector", &g_coop.skip_detector, 0, 1 }, /* host: no metal detector in the prison (0/9) */
     { "coop_quick_start", &g_coop.quick_start, 0, 1 },    /* host: a new game starts with the manual read and the knife */
     { "coop_shared_enemies", &g_coop.shared_enemies, 0, 1 }, /* host: each enemy runs in the game of the player fighting it */
-    { "hide_ip", &g_coop.hide_ip, 0, 1 },                /* Hide IP addresses: on screen masked (coop_shown) */
+    { "hide_ip", &g_coop.hide_ip, 0, 1 },
+    { "hub_players_drawn", &g_hub.drawn, 4, 32 },        /* the hub's "Players Drawn" (4, 8, 16, 32: hub_client.h HubLocal) */
+    { "hub_name_tags", &g_hub.nametags, 0, 2 },          /* its "Name Tags": HUB_TAGS_* On, Nearby, Off */                /* Hide IP addresses: on screen masked (coop_shown) */
     { "coop_start", &g_coop.start, 0, 1000002 },
     { "menu_mouse", (int*)&g_menu_mouse.on, 0, 1 },
     { "touch_controls", &g_touch.mode, 0, 2 },   /* the on-screen pad (touch.h; Android): 0 off, 1 auto, 2 on */
@@ -201,6 +209,7 @@ static const struct { const char* key; int* val; int lo, hi; } keys[] = {
     { "fp_hud", &g_tps.fp_hud, 0, 2 },                    /* "First Person HUD": 0 On, 1 Off, 2 Minimal */
     { "tps_key", &g_tps.key, 1, 511 },
     { "tps_pad_controls", &g_tps.pad_modern, 0, 1 },     /* third-person gamepad: 0 classic (tank), 1 modern (twin-stick) */
+    { "tps_pad_free_camera", &g_tps.pad_free_cam, 0, 1 }, /* Modern gamepad camera: 0 behind the character, 1 free */
     { "tps_pad_sens_x", &g_tps.pad_sens_x, 1, 1000 },
     { "tps_pad_sens_y", &g_tps.pad_sens_y, 1, 1000 },
     { "tps_pad_aim_sens", &g_tps.pad_aim_sens, 1, 300 },
@@ -305,7 +314,9 @@ void config_load(void)
 {
     char p[1100], line[1100], k[64], val[128];
     int v;
+    long long ll[2];   /* (chd_iso_*) */
     int combined_seen = 0, server_seen = 0, choice = -1, had_off = 0, migrate, enemy = g_enemy_opts.cast_enemy;
+    unsigned rec_seen = 0;
     FILE* f;
     appear_in_use = look_in_use;
     for (int s = 0; s < IMPORT_SOURCES; s++)   /* the imported games start unchecked (not in the lists or pools): a file's import_<key>_shown = 1
@@ -315,6 +326,7 @@ void config_load(void)
     if (!(f = pc_fopen(p, "r"))) {   /* first start: the defaults (player_id saves them) */
         int err = errno;
         if (SDL_GetPathInfo(p, NULL)) unreadable(p, err);
+        else g_rec_mask = rec_mask_of(0, 0);   /* a fresh install: the recommended settings detected (recommend.h) */
         import_registry_load();
         cast_default(0);
         default_name();
@@ -323,7 +335,8 @@ void config_load(void)
     }
     g_enemy_opts.cast_enemy = -1;   /* (absent: a file from before "Enemy Models", below; else the default, or RECVX_CAST_ENEMY's) */
     while (fgets(line, sizeof(line), f))
-        if (sscanf(line, " coop_join = %127s", g_coop.join) == 1) continue;
+        if (rec_ini_line(line, &rec_seen), 0) continue;   /* (the keys a first start's detection may set: recommend.h) */
+        else if (sscanf(line, " coop_join = %127s", g_coop.join) == 1) continue;
         else if (sscanf(line, " fixed_cam_version = %d", &v) == 1) { combined_seen = 1; continue; }
         else if (sscanf(line, " coop_server_version = %d", &v) == 1) { server_seen = 1; continue; }
         else if (sscanf(line, " coop_server_choice = %15s", k) == 1) { choice = coop_server_key_of(k); continue; }   /* (unknown: as a file without it) */
@@ -343,6 +356,9 @@ void config_load(void)
             SDL_strlcpy(g_config.achievement_cache, cache, sizeof(g_config.achievement_cache));
             continue;
         }
+        else if (sscanf(line, " chd_iso_from = %lld %lld %1023[^\r\n]", &ll[0], &ll[1], g_chd_iso.chd) == 3) { g_chd_iso.chd_size = ll[0]; g_chd_iso.chd_mtime = ll[1]; continue; }   /* a CHD converted (chd.h) */
+        else if (sscanf(line, " chd_iso_to = %lld %1023[^\r\n]", &ll[0], g_chd_iso.iso) == 2) { g_chd_iso.iso_size = ll[0]; continue; }
+        else if (sscanf(line, " chd_iso_noask = %d", &g_chd_iso.noask) == 1) continue;
         else if (sscanf(line, " hd_textures_dir = %1023[^\r\n]", ini_hd_dir) == 1) { SDL_strlcpy(g_config.hd_textures_dir, ini_hd_dir, sizeof(ini_hd_dir)); continue; }
         else if (sscanf(line, " import_dir = %1023[^\r\n]", g_import.dir) == 1) continue;
         else if (sscanf(line, " import_shown_version = %d", &import_shown_version) == 1) continue;   /* F9 imports (pc/src/import) */
@@ -350,6 +366,8 @@ void config_load(void)
         else if (!strncmp(line, "import_", 7) && import_iso_line(line)) continue;   /* import_<key>_iso */
         else if (sscanf(line, " language = %7s", k) == 1) { for (int l = 0; l < LANG_COUNT; l++) if (!strcmp(k, lang_codes[l])) g_lang = l; continue; }   /* (lang.h) */
         else if (sscanf(line, " biorand_cli_digest = %71s", g_biorand_cli_digest) == 1) continue;   /* the installed BioRand CLI (biorand_dl.h) */
+        else if (sscanf(line, " biorand_skip = %71s", g_biorand_skip) == 1) continue;   /* the automatic BioRand check's SKIP THIS VERSION (biorand_dl.h) */
+        else if (sscanf(line, " biorand_check_time = %lld", &ll[0]) == 1) { g_biorand_check_time = ll[0]; continue; }   /* ... its last answer (Unix seconds) */
         else if (sscanf(line, " update_skip = %31s", g_update_skip) == 1) continue;   /* SKIP THIS VERSION (update.h) */
         else if (sscanf(line, " whatsnew_seen = %31s", g_whatsnew_seen) == 1) continue;   /* WHAT'S NEW opened in this version (changelog.h) */
         else if (sscanf(line, " biorand_seed = %71s", g_biorand_seed) == 1) continue;   /* the BioRand generator's options (biorand_opts.h), checked when used */
@@ -358,6 +376,7 @@ void config_load(void)
         else if (sscanf(line, " biorand_appear = %d", &g_biorand_appear) == 1) { g_biorand_appear = g_biorand_appear == 2 ? 2 : g_biorand_appear != 0; continue; }   /* "Randomize Played as" (biorand_opts.h) */
         else if (sscanf(line, " dev_cutscene_overlay = %d", &g_devcine_show) == 1) { g_devcine_show = g_devcine_show != 0; continue; }   /* --dev cutscene log (devcine.h) */
         else if (!strncmp(line, "cast_custom_off =", 17) || !strncmp(line, "appear_custom_off =", 19) || !strncmp(line, "enemy_custom_off =", 18)) continue;   /* (below, once the imports are listed) */
+        else if (sscanf(line, " %63[a-z_0-9] = %127[^\r\n]", k, val) == 2 && hub_ini_line(k, trim(val))) continue;   /* the hub identity, mute and hide lists (hub_client.h) */
         else if (sscanf(line, " %63[a-z_0-9] = %127[^\r\n]", k, val) == 2 && bind_ini_line(k, trim(val))) continue;
         else if (sscanf(line, " %63[a-z_0-9] = %127[^\r\n]", k, val) == 2 && touch_ini_line(k, val)) continue;   /* the touch layout (touch.h) */
         else if (sscanf(line, " %63[a-z_0-9] = %127[^\r\n]", k, val) == 2 && wpn_ini_line(k, val)) continue;   /* weapon shortcuts (weapons.h) */
@@ -365,6 +384,7 @@ void config_load(void)
             for (size_t i = 0; i < SDL_arraysize(keys); i++)
                 if (!strcmp(k, keys[i].key) && v >= keys[i].lo && v <= keys[i].hi) *keys[i].val = v;
     if (ferror(f)) unreadable(p, errno);   /* (part read) */
+    else g_rec_mask = rec_mask_of(1, rec_seen);   /* the game's own file: 0; a launcher's partial one: the keys it left out */
     if (!import_shown_version)   /* a file from before the checkboxes (it wrote only = 0, absent was shown): its imported games stay
                                     checked after updating; only a new install starts them unchecked */
         for (int s = 0; s < IMPORT_SOURCES; s++)
@@ -439,6 +459,7 @@ static int write_ini(FILE* f, void* ud)
                                                                        checkboxes, import_<key>_shown: written on, so an older version
                                                                        takes the checked games' models too) */
     fprintf(f, "fixed_cam_version = 1\n");   /* fixed_cam_controls knows Combined (config_load) */
+    fprintf(f, "defaults_version = 1\n");   /* the game's own file: no first-start detection ever again (recommend.h) */
     fprintf(f, "coop_join = %s\n", g_coop.join);
     fprintf(f, "coop_server_choice = %s\n", coop_server_key(g_coop.server_choice));   /* "Co-op Server" (coop.h COOP_SRV_*) */
     fprintf(f, "coop_server_custom = %s\n", g_coop.server_custom);
@@ -450,7 +471,14 @@ static int write_ini(FILE* f, void* ud)
         fprintf(f, "\ncoop_player_key = "); hex(f, g_coop.pkey, 32);
         fprintf(f, "\n");
     }
-    if (g_config.iso_path[0]) fprintf(f, "iso = %s\n", g_config.iso_path);
+    hub_ini_write(f);   /* hub_identity (made on the first hub contact; the key never leaves this file), hub_mute, hub_hide */
+    if (g_chd_iso.active) fprintf(f, "iso = %s\n", g_chd_iso.chd);   /* (the CHD chosen, played from its ISO this run: host.c) */
+    else if (g_config.iso_path[0]) fprintf(f, "iso = %s\n", g_config.iso_path);
+    if (g_chd_iso.chd[0] && g_chd_iso.iso[0]) {
+        fprintf(f, "chd_iso_from = %lld %lld %s\n", (long long)g_chd_iso.chd_size, (long long)g_chd_iso.chd_mtime, g_chd_iso.chd);
+        fprintf(f, "chd_iso_to = %lld %s\n", (long long)g_chd_iso.iso_size, g_chd_iso.iso);
+    }
+    if (g_chd_iso.noask) fprintf(f, "chd_iso_noask = %d\n", g_chd_iso.noask);
     fprintf(f, "RECVX_ACHIEVEMENT_TEST = \"%s\"\n", g_config.achievement_cache);
     if (ini_hd_dir[0]) fprintf(f, "hd_textures_dir = %s\n", ini_hd_dir);   /* not --hd-textures */
     if (g_import.dir[0]) fprintf(f, "import_dir = %s\n", g_import.dir);
@@ -462,6 +490,8 @@ static int write_ini(FILE* f, void* ud)
     if (g_import.dc_steve) fprintf(f, "import_%s_steve = %d\n", import_sources[IMPORT_DREAMCAST].key, g_import.dc_steve);
     if (g_lang) fprintf(f, "language = %s\n", lang_codes[g_lang]);
     if (g_biorand_cli_digest[0]) fprintf(f, "biorand_cli_digest = %s\n", g_biorand_cli_digest);
+    if (g_biorand_skip[0]) fprintf(f, "biorand_skip = %s\n", g_biorand_skip);
+    if (g_biorand_check_time) fprintf(f, "biorand_check_time = %lld\n", (long long)g_biorand_check_time);
     if (g_update_skip[0]) fprintf(f, "update_skip = %s\n", g_update_skip);
     if (g_whatsnew_seen[0]) fprintf(f, "whatsnew_seen = %s\n", g_whatsnew_seen);
     if (g_biorand_seed[0]) fprintf(f, "biorand_seed = %s\n", g_biorand_seed);
@@ -487,6 +517,7 @@ void config_save(void)
 {
     char p[1100];
     if (g_config_readonly) return;
+    if (g_bench_hold) { g_bench_save_skipped = 1; return; }   /* the benchmark's temporary settings (bench_glue.c): written when they are back */
     SDL_CreateDirectory(g_config.save_dir);
     path(p, sizeof(p));
     if (pc_save_file(p, "w", write_ini, NULL) != 0) host_log("config: cannot write %s\n", p);

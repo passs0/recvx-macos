@@ -39,6 +39,8 @@
 #include "../src/host/biorand.h"
 #include "../src/host/tps.h"
 #include "../src/net/net.h"
+#include "../src/host/hub.h"
+int hubc_error(uint32_t* detail);       /* hub_client.h: why the hub's connection failed (MULTIPLAYER > HUB) */
 #include "../src/net/rdv_proto.h"
 #include "../src/net/coop_proto.h"   /* REC_*: what the host keeps for us */
 #include "../src/net/update.h"
@@ -69,6 +71,12 @@ void pc_import_menu_close(void);
 int  pc_import_update_offer(void);      /* import_menu.c: the question about older imports, once per run; 1 to open it */
 int  pc_import_update(void);            /* ... once per frame: 1 back to the title menu, 2 the IMPORT screen */
 void pc_import_update_close(void);
+int  pc_chd_menu_offer(void);           /* chd_menu.c: the question about a CHD disc image (once per run, or the setting); 1 to open it */
+int  pc_chd_menu(void);                 /* ... once per frame: 1 back to the title menu */
+void pc_chd_menu_close(void);
+int  pc_bench_offer(void);              /* bench_glue.c: the benchmark's question or result, Recommended Settings; 1 to open it */
+int  pc_bench_menu(void);               /* ... once per frame: 1 back to the title menu, 2 the benchmark's game */
+void pc_bench_menu_close(void);
 void host_quit(void);                   /* host.c: as the window's close button */
 void pc_whatsnew_button(float fade);    /* whatsnew_menu.c: WHAT'S NEW's corner button on the title menu */
 int  pc_whatsnew_title(const MouseTake* m, unsigned int press);   /* ... its hover and click, Triangle: 1 open it */
@@ -78,6 +86,9 @@ void pc_ui_dialog_place(const char* l1, const char* l2, float sc2, int lines, fl
 void pc_ui_dialog(float y0, float y1, float z, const char* l1, const char* l2, float sc2, unsigned int col2, int lines,
                   const char* b0, const char* b1, int sel, int glyphs);
 int  pc_ui_dialog_hit(float y1, const char* b0, const char* b1, int glyphs, float x, float y);
+void pc_ui_dialog_btns(float y0, float y1, float z, const char* l1, const char* l2, float sc2, unsigned int col2, int lines,
+                       const char* const* b, int n, int sel);   /* (n buttons: the co-op hub's request, NS_REQ) */
+int  pc_ui_dialog_btns_hit(float y1, const char* const* b, int n, float x, float y);
 /* cast_list.c: the cutscene cast's "Custom" list, at its place (as our model page); 1 back */
 void cast_list_open(int appear, float x0, float x1, float y0, float h, float sc, int rows);   /* appear: "Randomize Character Model"'s list */
 int  cast_list_input(const MouseTake* m, unsigned int press, unsigned int rept, unsigned int ok, unsigned int cancel);
@@ -155,7 +166,12 @@ static int glyph(const char** s, const Sign** sg)
     }
     return c;
 }
-static float glyph_adv(int c, const Sign* sg) { return sg ? sg->w : adv(c); }
+/* the font's apostrophe sits at the left of a whole cell, so "Ann's" reads "Ann' s": pc_ui_tight_apos (the hub's screens,
+   whose texts put names before possessives) draws it with a narrow advance; elsewhere the menus stay as they were */
+static int apos_tight;
+void pc_ui_tight_apos(int on) { apos_tight = on; }
+static int apos_code(void) { const char* q = "'"; return pc_glyph_next(&q); }
+static float glyph_adv(int c, const Sign* sg) { return sg ? sg->w : apos_tight && c && c == apos_code() ? adv(c) * 0.45f : adv(c); }
 
 /* a stroke from a to b, half width h, square ends (in front as the font's letters: their 2D priority) */
 static void seg(float ax, float ay, float bx, float by, float h, unsigned int argb)
@@ -401,8 +417,13 @@ static int gs_screen;                   /* ... GAME SETUP (setup_glue.c, the new
 static int im_screen;                   /* ... the IMPORT screen (import_menu.c) */
 static int up_screen;                   /* ... the update dialog (update_menu.c) */
 static int iu_screen;                   /* ... the question about older imports (import_menu.c pc_import_update) */
+static int cv_screen;                   /* ... the question about a CHD disc image and its conversion (chd_menu.c) */
 static int qt_screen;                   /* ... EXIT's question (quit_menu) */
 static int wn_screen;                   /* ... WHAT'S NEW (whatsnew_menu.c), from the corner button */
+static int hb_screen;                   /* ... the co-op hub's game starting (hub_glue.c hub_title_go): a new game at once */
+static int nm_hub_host;                 /* from the hub: MULTIPLAYER's lobby opens hosting (1: CREATE GAME, an accepted invite) or
+                                           on the JOIN page for the room the host's game handed over (2) (nm_open) */
+static int bm_screen;                   /* ... the benchmark and Recommended Settings (bench_glue.c) */
 static struct { int sel, going; } qt;   /* EXIT's question: the answer chosen (0 YES, 1 NO); YES given */
 
 void pc_title_menu_init(void)
@@ -434,6 +455,7 @@ void pc_title_menu_init(void)
         ap->Cursor[0] = ex.main_row;
         for (i = 0; i < ex.n; i++) if (ex.row[i] == XR_BATTLE) ex.cur = i;
     }
+    hub_title();   /* the co-op hub: left (we are back at the title), or to be entered (hub_glue.c) */
 }
 
 void pc_tex_keep_original(int texno);
@@ -495,11 +517,12 @@ void menu_mouse_take(MouseTake* t)
     t->left = __atomic_exchange_n(&g_menu_mouse.left, 0, __ATOMIC_RELAXED);
     t->right = __atomic_exchange_n(&g_menu_mouse.right, 0, __ATOMIC_RELAXED);
     t->wheel = __atomic_exchange_n(&g_menu_mouse.wheel, 0, __ATOMIC_RELAXED);
+    t->pinch = __atomic_exchange_n(&g_menu_mouse.pinch, 0, __ATOMIC_RELAXED);
     __atomic_exchange_n(&g_menu_mouse.left_up, 0, __ATOMIC_RELAXED);
     t->moved = (x != t->px || y != t->py) && t->seen;
     t->px = x; t->py = y; t->seen = 1;
     t->x = x / 16.0f; t->y = y / 16.0f;
-    if (!menu_mouse_on()) t->left = t->right = t->wheel = t->moved = 0;
+    if (!menu_mouse_on()) t->left = t->right = t->wheel = t->moved = t->pinch = 0;
 }
 
 /* the menu fades out, then in again with (1) or without (0) the EXTRA submenu */
@@ -573,6 +596,18 @@ void pc_title_mouse(int level, int flag)
         checked = 1;
     }
     menu_mouse_take(&mt);
+    if (level == 0 && !ex.on && (hb_screen = hub_title_go())) {   /* the co-op hub's game (or a game from the hub): started at once */
+        to_screen(&hb_screen);
+        return;
+    }
+    if (level == 0 && !ex.on && g_new_menu && g_coop.state == COOP_OFF && (i = hub_pending()) >= 0) {   /* the hub's CREATE GAME or an
+                                                       accepted invite: MULTIPLAYER's lobby as its host at once (HOST GAME's path),
+                                                       Listing as chosen there; a handoff: the JOIN with the host's room (hub_join_take) */
+        static int host_screen;   /* (mode 30 with no screen of ours set: the lobby) */
+        nm_hub_host = i == HUB_LEAVE_HOST ? 1 : 2;
+        to_screen(&host_screen);
+        return;
+    }
     if (level == 0 && coop_biorand_offer(NULL)) {   /* a co-op guest (F3, --coop-join): the host's BioRand seed, offered on the
                                                        BIORAND screen as from its row (the lobby opens it itself: pc_lobby);
                                                        the new menu: the lobby, which offers it (GENERATE) */
@@ -582,6 +617,14 @@ void pc_title_mouse(int level, int flag)
     }
     if (level == 0 && !ex.on && g_coop.state == COOP_OFF && pc_update_menu_offer()) {   /* a newer release to install (net/update.h) */
         to_screen(&up_screen);
+        return;
+    }
+    if (level == 0 && !ex.on && g_coop.state == COOP_OFF && pc_bench_offer()) {   /* the benchmark (its result), Recommended Settings */
+        to_screen(&bm_screen);
+        return;
+    }
+    if (level == 0 && !ex.on && g_coop.state == COOP_OFF && pc_chd_menu_offer()) {   /* the disc a CHD: an ISO offered (import/chd.h) */
+        to_screen(&cv_screen);
         return;
     }
     if (level == 0 && !ex.on && g_coop.state == COOP_OFF && pc_import_update_offer()) {   /* imports older than import_versions (import.h) */
@@ -863,9 +906,37 @@ static void studio_light(void)
     njCnkSetSimpleLight(0.5f, -0.6f, -0.62f);
 }
 
+/* The co-op hub's locker (pc_hub_look_*, below) draws the picker inside a game, over PAUSE: whatever the scene changes is
+   the game's state there (the room's screen, aspect, 3D flags and lights), so it is kept here and put back by scene_end,
+   and the hub's room draws unchanged once the pause closes. At the title nothing is kept (as before: nothing to keep). */
+static int pv_hub;                      /* the picker is the hub's locker: our preview in slot 1 (slot 0 is our player's look) */
+extern CNK_LIGHT NaCnkLightEs, NaCnkLightEm[6], NaCnkLightSs, NaCnkLightSm[6];
+extern CNK_LIGHTING NaCnkLighting[4];
+extern unsigned int Ps2_njControl3D_flag;
+extern VU1_COLOR NaCnkAmbientFunctionEm, NaCnkAmbientFunctionSm, NaCnkAmbientEs, NaCnkAmbientEm, NaCnkAmbientSs, NaCnkAmbientSm;
+static struct {
+    NJS_SCREEN sc;
+    float aw, ah;
+    unsigned int c3d;
+    CNK_LIGHT es, em[6], ss, sm[6];
+    CNK_LIGHTING lt[4];
+    VU1_COLOR afe, afs, aes, aem, ass, asm_;
+} scene_keep;
+
 static void scene_begin(void)
 {
     NJS_SCREEN sc = { 500.0f, 640.0f, 480.0f, 320.0f, 240.0f };
+    if (pv_hub) {
+        scene_keep.sc = _nj_screen_;
+        scene_keep.aw = fNaViwAspectW; scene_keep.ah = fNaViwAspectH;
+        scene_keep.c3d = Ps2_njControl3D_flag;
+        scene_keep.es = NaCnkLightEs; scene_keep.ss = NaCnkLightSs;
+        memcpy(scene_keep.em, NaCnkLightEm, sizeof(scene_keep.em));
+        memcpy(scene_keep.sm, NaCnkLightSm, sizeof(scene_keep.sm));
+        memcpy(scene_keep.lt, NaCnkLighting, sizeof(scene_keep.lt));
+        scene_keep.afe = NaCnkAmbientFunctionEm; scene_keep.afs = NaCnkAmbientFunctionSm;
+        scene_keep.aes = NaCnkAmbientEs; scene_keep.aem = NaCnkAmbientEm; scene_keep.ass = NaCnkAmbientSs; scene_keep.asm_ = NaCnkAmbientSm;
+    }
     cam_keep = cam.mtx;
     cam.mtx = (float(*)[16])&view;   /* bhPutModel draws with cam.mtx */
     njSetScreen(&sc);
@@ -884,9 +955,20 @@ static void scene_end(void)
 {
     cam.mtx = cam_keep;
     if (cam.mtx) njSetMatrix(NULL, cam.mtx);
+    if (!pv_hub) return;
+    njSetScreen(&scene_keep.sc);   /* (its derived state too: the screen matrix, the VU1's projection and offset) */
+    njSetAspect(scene_keep.aw, scene_keep.ah);
+    njControl3D(scene_keep.c3d);
+    NaCnkLightEs = scene_keep.es; NaCnkLightSs = scene_keep.ss;
+    memcpy(NaCnkLightEm, scene_keep.em, sizeof(scene_keep.em));
+    memcpy(NaCnkLightSm, scene_keep.sm, sizeof(scene_keep.sm));
+    memcpy(NaCnkLighting, scene_keep.lt, sizeof(scene_keep.lt));
+    NaCnkAmbientFunctionEm = scene_keep.afe; NaCnkAmbientFunctionSm = scene_keep.afs;
+    NaCnkAmbientEs = scene_keep.aes; NaCnkAmbientEm = scene_keep.aem; NaCnkAmbientSs = scene_keep.ass; NaCnkAmbientSm = scene_keep.asm_;
 }
 
 /* njReleaseTextureAll took everything (ps2_NaTextureFunction.c) */
+void pc_hub_look_close(void);
 void pc_lobby_textures_released(void)
 {
     int k;
@@ -896,6 +978,7 @@ void pc_lobby_textures_released(void)
         pv[k].tex_gone = 1;
         pv_release(&pv[k], k);
     }
+    pc_hub_look_close();   /* (the hub's locker: a soft reset from it; nothing of it is left for the title) */
 }
 
 /* ---------------------------------------------------------------- saves */
@@ -1042,11 +1125,13 @@ static float ver_text(float x, float y, const char* s, float sc, unsigned int ar
 
 /* Installed and newest version (net/update.h) below the copyright, right-aligned in the 4:3
    picture's corner: labels and versions each in a column. The installed one is red when a newer
-   one is out; the newest "..." (asking), "unknown" (no answer) or "off" in grey. */
+   one is out; the newest "..." (asking), "unknown" (no answer) or "off" in grey. Started by RecompLauncher (no update
+   check, net/update.h update_launcher): below the installed one only that RecompLauncher keeps it up to date. */
 #define VER_SC 0.5f
 static void title_version(void)
 {
-    static const char* const label[2] = { "Game Version:", "Latest Version:" };
+    const int rl = update_launcher();
+    const char* const label[2] = { "Game Version:", rl ? "" : "Latest Version:" };
     ADV_WORK* ap = &AdvWork;
     unsigned int a = PM_FTOU(255.0f * (1.0f - ap->FadeRate) * (1.0f - ap->SaverRate)) << 24;   /* under the title's fade and screen saver */
     char newest[32];
@@ -1058,7 +1143,7 @@ static void title_version(void)
     title_font();
     st = update_newest(newest, sizeof(newest));
     val[0] = update_installed();
-    val[1] = st == UPD_KNOWN ? newest : st == UPD_OFF ? tr("off") : st == UPD_CHECKING ? "..." : tr("unknown");
+    val[1] = rl ? tr("RecompLauncher keeps this up to date.") : st == UPD_KNOWN ? newest : st == UPD_OFF ? tr("off") : st == UPD_CHECKING ? "..." : tr("unknown");
     col[0] = st == UPD_KNOWN && upd_newer(newest, val[0]) ? 0xE04040 : 0x60D060;
     col[1] = st == UPD_KNOWN ? 0x60D060 : 0xA0A0A0;
     lw = text_w(label[0], VER_SC);   /* the longer label (in another language either), then the versions' column */
@@ -2055,8 +2140,12 @@ static void draw_previews(void)
     chr = lb.step == 6 && lb.pick >= 0 && lb.pick < appear_count() ? appear_at(lb.pick) : appear_choice(g_coop.chr, played);   /* (a game's row: the look in use) */
     if (lb.step != 6 && !mp_set && joining() && pc_biorand_appear(played) >= 0) chr = pc_biorand_appear(played);   /* a guest's random look (D19): the host's seed + its slot */
     if (chr != lb.want_chr || played != lb.want_ply) { lb.want_chr = chr; lb.want_ply = played; lb.chr_stable = 0; }
-    if (++lb.chr_stable >= 8 || pv[0].chr < 0) pv_set(0, appear_played(lb.want_chr, lb.want_ply), lb.want_ply);   /* ("As played (cutscene)": that character's cutscene model) */
-    pv_set(1, partner && g_coop.peer_lchr >= 0 && g_coop.peer_lchr <= COOP_CHR_MAX ? g_coop.peer_lchr : -1, 0);
+    if (++lb.chr_stable >= 8 || pv[pv_hub].chr < 0) pv_set(pv_hub, appear_played(lb.want_chr, lb.want_ply), lb.want_ply);   /* ("As played (cutscene)": that character's cutscene model) */
+    if (pv_hub) sx[1] = sx[0];   /* (the hub's locker: ours in slot 1, where ours stands at the title) */
+    else {   /* (an import: only one we have too, coop_glue.c coop_partner_look) */
+        int c = g_coop.peer_lchr;
+        pv_set(1, partner && c >= 0 && (c <= COOP_CHR_MAX || (c >= COOP_CHR_IMPORT && c - COOP_CHR_IMPORT < __atomic_load_n(&actor_import_n, __ATOMIC_ACQUIRE))) ? c : -1, 0);
+    }
     lb.spin += 1;
     {
         float h = pv_top(0) > pv_top(1) ? pv_top(0) : pv_top(1), want = 500.0f / 1.0f * (h + 3.0f) / 260.0f;
@@ -2160,8 +2249,10 @@ void pc_lobby_close(void)
     if (im_screen) pc_import_menu_close();
     if (up_screen) pc_update_menu_close();
     if (iu_screen) pc_import_update_close();
+    if (cv_screen) pc_chd_menu_close();
     if (wn_screen) pc_whatsnew_close();
-    br_screen = gs_screen = im_screen = up_screen = iu_screen = qt_screen = wn_screen = 0;
+    if (bm_screen) pc_bench_menu_close();
+    br_screen = gs_screen = im_screen = up_screen = iu_screen = cv_screen = qt_screen = wn_screen = bm_screen = 0;
     lobby_close(0);
 }
 
@@ -2181,7 +2272,7 @@ void pc_lobby_models(const Setting* s, int c)
 
 static void mp_close(void)
 {
-    for (int k = 0; k < 2; k++) pv_release(&pv[k], k);   /* (the lobby's loads its own again) */
+    for (int k = pv_hub; k < 2; k++) pv_release(&pv[k], k);   /* (the lobby's loads its own again; the hub's: slot 1 alone) */
     lb = mp_keep;
     mp_set = NULL;
     g_lobby_io.list_on = 0;
@@ -2205,13 +2296,12 @@ static void look_preview(int chr, float x, float y)
     text(x, y + 32, t, 0.44f, 0xFFC8C8C2);
 }
 
+static void mp_page(int bands);
 /* the new menu's look picker (mockup 09): the look under the cursor left with its name, the list right of it, help with
    the look's voice and animations below, the button bar; on the screen's title plate */
 static void mp_frame_new(void)
 {
     const char* head = !g_appear_per ? "YOUR LOOK" : lb.pick_c ? "CHRIS'S LOOK" : "CLAIRE'S LOOK";
-    int n = appear_count(), chr = lb.pick >= 0 && lb.pick < n ? appear_at(lb.pick) : -1;
-    char g[40];
     float x;
     if (gs_screen) pc_title_word_newgame(320.0f, 6.0f, 0xFFFFFFFF, 192);
     else mp_word(320.0f, 6.0f, 0xFFFFFFFF, 192, 1.0f);
@@ -2226,6 +2316,21 @@ static void mp_frame_new(void)
     x += text_w(tr("CHARACTERS"), 0.45f);
     arrow(x + 12, 51, 1, 0xFFA0A09B);
     text(x + 20, 44, head, 0.45f, 0xFFA0A09B);
+    mp_page(0);
+}
+
+/* the page under the heading: the model and its name, the list, the help, the button bar (bands: its dark band and lines
+   first, as the hub's locker draws it under the hub page's own heading) */
+static void mp_page(int bands)
+{
+    int n = appear_count(), chr = lb.pick >= 0 && lb.pick < n ? appear_at(lb.pick) : -1;
+    char g[40];
+    float x;
+    if (bands) {
+        rect(0, 62, 640, 480, 0x90000000, Z_DIM + 0.0005f);
+        rect(20, 60, 620, 61, 0x80FFFFFF, Z_FRONT);
+        rect(214, 66, 215, 374, 0x60FFFFFF, Z_FRONT);
+    }
     draw_previews();
     if (chr >= 0) text_c(112, 70, appear_name(chr), 0.5f, 0xFFFFFFFF);
     draw_models();
@@ -2235,7 +2340,9 @@ static void mp_frame_new(void)
         text(20, 390, appear_name(chr), w > 380 ? 0.55f * 380 / w : 0.55f, 0xFFFFFFFF);
         look_preview(chr, 412, 390);
     }
-    text_wrap(20, 408, 380, lb.pick < 0 ? cast_list_game_help() : "Your look in play and in cutscenes; your partner sees it too. Confirm: use this look. Cancel: keep the one you have.",
+    text_wrap(20, 408, 380, lb.pick < 0 ? cast_list_game_help()
+                            : pv_hub ? "Your look here and in your next games. Other players see it when their game has it (an import of yours they lack shows as Claire)."
+                            : "Your look in play and in cutscenes; your partner sees it too. Confirm: use this look. Cancel: keep the one you have.",
               0.42f, 0xFFC8C8C2, 3);
     rect(20, 452, 620, 453, 0x80FFFFFF, Z_FRONT);
     x = ui_hint(20, 458, ui_glyph(UG_OK, g, sizeof(g)), "Use This Look", 0);
@@ -2269,6 +2376,52 @@ static void mp_frame(void)
     AdvEasySetTextureList(0);
 }
 
+/* ---------------------------------------------------------------- the co-op hub's locker (docs/HUB.md 5.14)
+   The locker's CHARACTER MODEL page (hub_menu.c HP_LOOK) is this picker, run inside the hub's game as a page of PAUSE
+   (OPTION's task: the game's font, its darkened picture behind, the room's textures pushed): the list, its games' check
+   boxes, the imports shown or hidden, the pages, the mouse, touch and keys as at the title. The preview is slot 1's: the
+   co-op partner's display actor and buffers (pv[1], pvb[1]; co-op is off in the hub); slot 0 is our own player's look and
+   is never touched. Its scene's state is put back (scene_end), and it is released the moment the page ends (before OPTION
+   puts the room's textures back). Browsing shows a look here only: confirm sets the Character Model setting (Claire's
+   Model with separate looks) once, so the hub hears our look once (hub_glue.c own_look); cancel changes nothing. */
+void pc_hub_look_open(const Setting* s)
+{
+    if (!s) return;
+    pv_hub = 1;
+    pc_lobby_models(s, 0);
+}
+
+int pc_hub_look_up(void) { return pv_hub && mp_set; }
+
+void pc_hub_look_close(void)
+{
+    if (!pv_hub) return;
+    if (mp_set) mp_close();
+    pv_hub = 0;
+    host_log("hub: the locker's preview released\n");
+}
+
+/* a frame's input (hub_menu.c: PAUSE's buttons, Escape and the mouse as the hub's page took it, touch taps among them):
+   1 the picker ended (confirmed: the setting set; or cancelled), its preview released */
+int pc_hub_look_input(int port, int esc, unsigned int ok, unsigned int cancel, const MouseTake* m)
+{
+    if (!pc_hub_look_up()) return 1;
+    mt = *m;
+    g_lobby_io.list_on = 1;
+    if (esc) back();
+    else pick_input(Pad[port].press, Pad[port].Rept, ok, cancel);
+    if (!mp_end) return 0;
+    pc_hub_look_close();
+    return 1;
+}
+
+void pc_hub_look_draw(void)
+{
+    if (!pc_hub_look_up()) return;
+    font_ok = (sys->ss_flg & 0x40) != 0;
+    mp_page(1);
+}
+
 /* ---------------------------------------------------------------- the new MULTIPLAYER screens
    docs/MENUS.md "MULTIPLAYER" and docs/COOP.md "Lobby", the proposal's §2.3: MULTIPLAYER (HOST GAME, JOIN GAME, Co-op
    Settings, BACK); HOST GAME opens the lobby at once (the session is hosted, its room code shown); JOIN is one page (Room
@@ -2279,17 +2432,24 @@ static void mp_frame(void)
    COOP_REQ_STOP: the session never drops); text fields use the character grid (text_grid.c). Requests, the session and
    the wire are the old lobby's (protocol unchanged); READY is the guest's note (MP_READY). */
 enum { NP_MENU, NP_JOIN, NP_LOBBY };
-enum { NS_NONE, NS_SETTINGS, NS_SETUP, NS_TEXT, NS_FLOW, NS_GEN, NS_ASK };   /* what is over the page */
-enum { NR_HOST, NR_JOINPG, NR_COOPSET, NR_BACK,
+enum { NS_NONE, NS_SETTINGS, NS_SETUP, NS_TEXT, NS_FLOW, NS_GEN, NS_ASK, NS_HUB, NS_REQ };   /* what is over the page (NS_HUB: connecting to the hub;
+                                                                                          NS_REQ: a join request from the hub, HUB.md 5.8) */
+enum { NR_HUB, NR_HOST, NR_JOINPG, NR_COOPSET, NR_BACK,
        NR_CODE, NR_PW, NR_NAME, NR_CONN, NR_CHAR, NR_ITEMS, NR_FOLLOW, NR_JOIN,
        NR_START, NR_SETUP, NR_FROM, NR_ROOMPW, NR_COPY, NR_SHOWADDR, NR_KICK, NR_CLOSE,
-       NR_READY, NR_GSETUP, NR_GEN, NR_LEAVE, NR_COPYSEED };
+       NR_READY, NR_GSETUP, NR_GEN, NR_LEAVE, NR_COPYSEED, NR_LISTING, NR_REQ };
 static struct {
     int page, sub, text;                /* NP_*; NS_*; the row typed on the grid */
     int sel[3];                         /* per page: the row chosen (NR_*) */
     int off;                            /* frames the lobby has been without a session: it ended, back to the page before */
     int ready, asked, show_addr, ask_yes, ask_leave, offered;   /* ask_leave: NS_ASK is a guest's LEAVE */
     int esc, esc_edge;                  /* Esc held (SDL scancode 41), pressed this frame (tracked under the screens over the page too) */
+    /* the co-op hub (HUB.md 5.7, 5.8): the join's code came from it (shown "From the hub"; the typed one kept in join_keep, put
+       back once the join took it: a handed code is not saved); the lobby ends into the hub (hub_back); the request dialog's
+       proposal and button; test aids' frame count */
+    int from_hub, keep_join, to_hub, req_sel, test_f;
+    uint32_t req_pid;
+    char join_keep[sizeof(g_coop.join)];
 } nm;
 int pc_newgame_difficulty(int set);     /* host.c */
 
@@ -2313,14 +2473,16 @@ static int nm_rows(int* r)
 {
     int n = 0;
     switch (nm.page) {
-    case NP_MENU: r[n++] = NR_HOST; r[n++] = NR_JOINPG; r[n++] = NR_COOPSET; r[n++] = NR_BACK; break;
+    case NP_MENU: r[n++] = NR_HUB; r[n++] = NR_HOST; r[n++] = NR_JOINPG; r[n++] = NR_COOPSET; r[n++] = NR_BACK; break;   /* (HUB first: HUB.md 5.1) */
     case NP_JOIN:
         r[n++] = NR_CODE; r[n++] = NR_PW; r[n++] = NR_NAME; r[n++] = NR_CONN; r[n++] = NR_CHAR; r[n++] = NR_ITEMS; r[n++] = NR_FOLLOW; r[n++] = NR_JOIN;
         break;
     default:
         if (lb.role == 0) {
+            if (hub_request_waiting(NULL, 0, NULL)) r[n++] = NR_REQ;   /* (a join request from the co-op hub: above START GAME, HUB.md 5.8) */
             r[n++] = NR_START; r[n++] = NR_SETUP;   /* (Start From: in Edit Game Setup's OVERVIEW, as mockup 06) */
             if (srv_room()) r[n++] = NR_ROOMPW;
+            r[n++] = NR_LISTING;   /* (Public / Private: HUB.md 5.9) */
             r[n++] = NR_CHAR; r[n++] = NR_COPY;
             if (g_coop.hide_ip && !srv_room()) r[n++] = NR_SHOWADDR;
             if (partner_in()) r[n++] = NR_KICK;
@@ -2335,15 +2497,15 @@ static int nm_rows(int* r)
     return n;
 }
 
-static int nm_value_row(int r) { return r == NR_FROM || r == NR_ITEMS || r == NR_FOLLOW || r == NR_READY || r == NR_SHOWADDR; }   /* left / right change it */
+static int nm_value_row(int r) { return r == NR_FROM || r == NR_ITEMS || r == NR_FOLLOW || r == NR_READY || r == NR_SHOWADDR || r == NR_LISTING; }   /* left / right change it */
 static int nm_opens(int r) { return r == NR_JOINPG || r == NR_COOPSET || r == NR_CONN || r == NR_CHAR || r == NR_SETUP || r == NR_GSETUP; }
 
 static const char* nm_label(int r)
 {
-    static const char* const l[] = { "HOST GAME", "JOIN GAME", "Co-op Settings", "BACK",
+    static const char* const l[] = { "HUB", "HOST GAME", "JOIN GAME", "Co-op Settings", "BACK",
                                      "Room Code or Address", "Password", "Player Name", "Connection", "Your Character", "Starting Items", "Follow Host", "JOIN",
                                      "START GAME", "Edit Game Setup", "Start From", "Room Password", "", "Show Addresses", "REMOVE PARTNER", "CLOSE LOBBY",
-                                     "READY", "Game Setup", "GENERATE THE HOST'S BIORAND GAME", "LEAVE", "COPY THE HOST'S SEED" };
+                                     "READY", "Game Setup", "GENERATE THE HOST'S BIORAND GAME", "LEAVE", "COPY THE HOST'S SEED", "Listing", "REQUESTS" };
     if (r == NR_COPY) return srv_room() ? "COPY ROOM CODE" : "COPY JOIN ADDRESS";
     return l[r];
 }
@@ -2361,7 +2523,8 @@ static const char* nm_value(int r, char* buf, int n)
     buf[0] = 0;
     switch (r) {
     case NR_CODE:
-        snprintf(buf, n, "%.*s", n - 1, g_coop.join[0] ? coop_shown(g_coop.join) : "-");
+        if (nm.from_hub) snprintf(buf, n, "%s", tr("From the hub"));   /* (the host's room, handed over: not shown, HUB.md 5.7) */
+        else snprintf(buf, n, "%.*s", n - 1, g_coop.join[0] ? coop_shown(g_coop.join) : "-");
         break;
     case NR_PW: case NR_ROOMPW:
         k = (int)strlen(g_coop.password);
@@ -2376,6 +2539,8 @@ static const char* nm_value(int r, char* buf, int n)
     case NR_SETUP: case NR_GSETUP: setup_lobby_lines(NULL, 0, r == NR_GSETUP, buf, n); break;   /* (only the brief: no lines) */
     case NR_FROM: snprintf(buf, n, "%s", g_coop.start >= 3 ? "" : tr("New Game")); if (g_coop.start >= 3) save_label(buf, n, g_coop.start - 3); break;
     case NR_READY: snprintf(buf, n, "%s", tr(nm.ready ? "Yes" : "No")); break;
+    case NR_LISTING: snprintf(buf, n, "%s", tr(hub_listing(-1) ? "Public" : "Private")); break;
+    case NR_REQ: hub_request_waiting(buf, n, NULL); break;
     }
     return buf;
 }
@@ -2383,6 +2548,9 @@ static const char* nm_value(int r, char* buf, int n)
 static const char* nm_help(int r)
 {
     switch (r) {
+    case NR_HUB: return "Meet other players, find and create games.";
+    case NR_REQ: return "Players who ask to join your game from the co-op hub: accept or decline.";
+    case NR_LISTING: return "Public: listed in the co-op hub for anyone to ask to join (needs a co-op server, no password). Private: only with the room code.";
     case NR_HOST: return "Open a lobby at once: your partner joins with the room code shown there while you set up the game.";
     case NR_JOINPG: return "Join your partner's lobby with a room code or an address.";
     case NR_COOPSET: return "Player name, name tag, connection, co-op server and hosting options. Shortcut: OPTION > SETTINGS > CO-OP.";
@@ -2416,6 +2584,7 @@ static const char* nm_help(int r)
 static const char* nm_lock(int r)
 {
     if (r == NR_ROOMPW && partner_in()) return "Not while a partner is in the lobby.";
+    if (r == NR_LISTING && !srv_room()) return "Public games need a co-op server.";
     if (r == NR_COPY && srv_room() && !g_coop.room[0]) return "Waiting for the room code.";
     if ((r == NR_READY || r == NR_GSETUP) && g_coop.state != COOP_CONNECTED) return "Once you are in the host's lobby.";
     return NULL;
@@ -2444,18 +2613,23 @@ static void nm_text_open(int r)
     }
 }
 
+/* Room Password typed (also the test aid RECVX_HUB_LOBBY "pw"): a password makes the game Private (HUB.md 5.9), the room
+   opens again with it */
+static void nm_room_pw(const char* t)
+{
+    if (!strcmp(t, g_coop.password)) return;
+    snprintf(g_coop.password, sizeof(g_coop.password), "%.63s", t);
+    if (t[0] && hub_listing(-1)) { hub_listing(0); host_log("lobby: a room password: Private\n"); }
+    if (hosting()) { g_coop.request = COOP_REQ_HOST; say("The room opens again with the new password: a new room code."); host_log("lobby: room password changed, the room opens again\n"); }
+}
+
 static void nm_text_take(void)
 {
     const char* t = tg_text();
     switch (nm.text) {
     case NR_CODE: if (t[0]) snprintf(g_coop.join, sizeof(g_coop.join), "%s", t); break;   /* (left empty: the old one stays) */
     case NR_PW: snprintf(g_coop.password, sizeof(g_coop.password), "%.63s", t); break;
-    case NR_ROOMPW:
-        if (strcmp(t, g_coop.password)) {
-            snprintf(g_coop.password, sizeof(g_coop.password), "%.63s", t);
-            if (hosting()) { g_coop.request = COOP_REQ_HOST; say("The room opens again with the new password: a new room code."); host_log("lobby: room password changed, the room opens again\n"); }
-        }
-        break;
+    case NR_ROOMPW: nm_room_pw(t); break;
     default:
         while (*t == ' ') t++;
         if (*t) snprintf(g_coop.name, sizeof(g_coop.name), "%.*s", (int)sizeof(g_coop.name) - 1, t);
@@ -2480,6 +2654,7 @@ static void nm_leave_lobby(void)
     CallSystemSe(0, 0);
     host_log("lobby: LEAVE\n");
     nm_page(NP_JOIN);
+    nm.to_hub = hub_back(NULL);   /* (a lobby from the co-op hub: back into the hub, D6) */
 }
 
 static void nm_close_lobby(void)
@@ -2489,6 +2664,7 @@ static void nm_close_lobby(void)
     CallSystemSe(0, 0);
     host_log("lobby: CLOSE LOBBY\n");
     nm_page(NP_MENU);
+    nm.to_hub = hub_back(NULL);
 }
 
 /* START GAME: 0 not now, 2 a new game, 3 the chosen save */
@@ -2523,6 +2699,16 @@ static void nm_change(int r, int dir)
     case NR_ITEMS: g_coop.items = step_choice(g_coop.items, dir, COOP_ITEMS_HOST, 2, 0); break;
     case NR_FOLLOW: g_coop.follow ^= 1; break;
     case NR_SHOWADDR: nm.show_addr ^= 1; break;
+    case NR_LISTING:   /* (Public: no password; hub_glue.c publishes it while we host, in the lobby and in game) */
+        if (nm_lock(r)) { say(nm_lock(r)); CallSystemSe(0, 1); return; }
+        hub_listing(!hub_listing(-1));
+        if (hub_listing(-1) && g_coop.password[0]) {
+            g_coop.password[0] = 0;
+            if (hosting()) g_coop.request = COOP_REQ_HOST;   /* (the room opens again without it: a new room code) */
+            say("Public games have no password.");
+        }
+        host_log("lobby: listing %s\n", hub_listing(-1) ? "Public" : "Private");
+        break;
     case NR_READY:
         if (nm_lock(r)) { say(nm_lock(r)); CallSystemSe(0, 1); return; }
         nm.ready ^= 1;
@@ -2539,10 +2725,22 @@ static int nm_activate(int r)
 {
     if (nm_lock(r) && r != NR_READY) { say(nm_lock(r)); CallSystemSe(0, 1); return 0; }
     switch (r) {
+    case NR_HUB: {   /* the co-op hub: connect (at most 10 s, CANCEL), then the hub's game (hub_glue.c) */
+        const char* why = hub_start();
+        if (why) { say(why); CallSystemSe(0, 1); return 0; }
+        CallSystemSe(0, 3);
+        nm.sub = NS_HUB;
+        nm.ask_yes = 0;
+        host_log("lobby: HUB\n");
+        return 0;
+    }
     case NR_HOST:
         if (g_coop.conn == COOP_CONN_SERVER && !g_coop.server[0]) { say("Always Relay needs a co-op server: set it in Co-op Settings."); CallSystemSe(0, 1); return 0; }
-        setup_lobby_type(biorand_setting() && biorand_pack());   /* (the old lobby rule BIORAND: the Game Type it starts with) */
+        if (!nm_hub_host || !hub_game(-1)) setup_lobby_type(biorand_setting() && biorand_pack());   /* (the old lobby rule BIORAND: the
+                                                       Game Type it starts with; a game set up in the co-op hub keeps its own) */
         lb.role = 0;
+        if (!nm_hub_host) hub_listing(0);   /* (HOST GAME: Private by default, D2; from the hub's CREATE GAME: as chosen there) */
+        nm_hub_host = 0;
         g_coop.request = COOP_REQ_HOST;
         CallSystemSe(0, 3);
         nm_page(NP_LOBBY);
@@ -2550,7 +2748,7 @@ static int nm_activate(int r)
     case NR_JOINPG: CallSystemSe(0, 3); nm_page(NP_JOIN); return 0;
     case NR_COOPSET: CallSystemSe(0, 3); nm_settings(NULL); return 0;
     case NR_CONN: CallSystemSe(0, 3); nm_settings("Connection"); return 0;
-    case NR_BACK: CallSystemSe(0, 0); return 1;
+    case NR_BACK: CallSystemSe(0, 0); hub_back(NULL); return 1;   /* (from the co-op hub, after a failed HOST GAME: into the hub) */
     case NR_CODE: case NR_PW: case NR_ROOMPW: case NR_NAME: nm_text_open(r); return 0;
     case NR_CHAR: CallSystemSe(0, 3); setup_lobby_open(lb.role || nm.page == NP_JOIN, MC_CHARACTERS, 1); nm.sub = NS_SETUP; return 0;   /* (a guest's view: YOU its own) */
     case NR_SETUP: case NR_GSETUP: CallSystemSe(0, 3); setup_lobby_open(r == NR_GSETUP, -1, 0); nm.sub = NS_SETUP; return 0;
@@ -2586,6 +2784,12 @@ static int nm_activate(int r)
         CallSystemSe(0, 3);
         return 0;
     }
+    case NR_REQ:   /* a join request from the co-op hub: ACCEPT / DECLINE / MUTE, DECLINE chosen first (HUB.md 5.8) */
+        if (!hub_request_waiting(NULL, 0, &nm.req_pid)) return 0;
+        nm.sub = NS_REQ;
+        nm.req_sel = 1;
+        CallSystemSe(0, 3);
+        return 0;
     case NR_LEAVE: nm.sub = NS_ASK; nm.ask_yes = 0; nm.ask_leave = 1; CallSystemSe(0, 3); return 0;   /* (asked, as CLOSE LOBBY) */
     default: if (nm_value_row(r)) nm_change(r, 1); return 0;
     }
@@ -2594,7 +2798,7 @@ static int nm_activate(int r)
 /* Cancel: 1 back to the title */
 static int nm_back(void)
 {
-    if (nm.page == NP_MENU) { CallSystemSe(0, 0); return 1; }
+    if (nm.page == NP_MENU) { CallSystemSe(0, 0); hub_back(NULL); return 1; }   /* (a lobby from the co-op hub: the title enters it again) */
     if (nm.page == NP_JOIN) { CallSystemSe(0, 0); nm_page(NP_MENU); return 0; }
     return nm_activate(lb.role ? NR_LEAVE : NR_CLOSE);
 }
@@ -2781,6 +2985,9 @@ static void nm_open(void)
     ui_device(1, 0);   /* (the button bar: the device that opened it) */
     if (hosting()) setup_lobby_type(biorand_setting() && biorand_pack());   /* (hosted through F3: the Game Type its rule says) */
     nm_page(session_on() ? NP_LOBBY : NP_MENU);
+    if (nm_hub_host == 1 && nm.page == NP_MENU) { host_log("lobby: hosting for the hub\n"); nm_activate(NR_HOST); }   /* (hub_pending) */
+    else if (nm_hub_host == 2 && nm.page == NP_MENU) { host_log("lobby: joining from the hub\n"); nm_page(NP_JOIN); }   /* (nm_frame: hub_join_take) */
+    nm_hub_host = 0;
 }
 
 /* the lobby closes (the game starts, BACK, a soft reset): what is over the page goes with it */
@@ -2811,12 +3018,38 @@ static int nm_frame(void)
     }
     font_ok = font_ready();
     if (session_on()) lb.role = !g_coop.host;   /* (F3 may host or join meanwhile) */
+    {   /* the co-op hub (HUB.md 5.7): the host's game handed its room over: we join it, as typed into JOIN GAME (again with a
+           newer one: a re-handoff after the host's room was lost). The code is not saved: the typed one comes back once
+           the join took it (coop_glue.c start copies it) */
+        char code[9], pw[sizeof(g_coop.password)];
+        if (!hosting() && hub_join_take(code, pw, sizeof(pw))) {
+            if (!nm.keep_join) { memcpy(nm.join_keep, g_coop.join, sizeof(nm.join_keep)); nm.keep_join = 1; }
+            snprintf(g_coop.join, sizeof(g_coop.join), "%s", code);
+            snprintf(g_coop.password, sizeof(g_coop.password), "%s", pw);
+            memset(pw, 0, sizeof(pw));
+            if (nm.sub) nm_shut();
+            nm.from_hub = 1;
+            lb.role = 1;
+            hand_items();
+            g_coop.request = COOP_REQ_JOIN;
+            nm_page(NP_LOBBY);
+        } else if (nm.keep_join && !g_coop.request) {
+            memcpy(g_coop.join, nm.join_keep, sizeof(g_coop.join));
+            nm.keep_join = 0;
+        }
+    }
     if (nm.page != NP_LOBBY && session_on() && !g_coop.request && !nm.sub) nm_page(NP_LOBBY);   /* (joined through F3 or --coop-join: its lobby) */
     if (nm.page == NP_LOBBY && !session_on() && !g_coop.request) {   /* the session ended (closed, refused, the host left): the page before */
         if (++nm.off > 2) {
             nm_shut();   /* (any page over the lobby: BioRand's dialogs too) */
             if (g_coop.status[0]) say(coop_shown(g_coop.status));
             nm_page(lb.role ? NP_JOIN : NP_MENU);
+            /* a guest from the co-op hub: back there, with why. The host stays: its session ends here only when hosting
+               failed (its own CLOSE LOBBY left this page already), e.g. "Port 7141 is in use" with a co-op server on the
+               same machine; bounced into the hub the reason went by unseen. MULTIPLAYER shows it, HOST GAME tries again
+               (an accepted guest still waits for the room), BACK goes into the hub (nm_back) */
+            if (lb.role) nm.to_hub = hub_back(g_coop.status[0] ? coop_shown(g_coop.status) : NULL);
+            else if (hub_return_shown()) host_log("lobby: hosting for the hub failed: %s\n", g_coop.status);
         }
     } else nm.off = 0;
     /* what we chose, for the partner's screen (the old lobby's notes; READY in front of a guest's) */
@@ -2872,6 +3105,64 @@ static int nm_frame(void)
         nm_background();
         if (pc_biorand_flow()) nm.sub = NS_NONE;
         break;
+    case NS_HUB: {   /* "Connecting to the hub..." with CANCEL: connected, the hub's game starts (a new game, Normal: hub_new_game) */
+        unsigned int press = Pad[AdvWork.PortId].press;
+        const char* q = "Connecting to the hub...";
+        float y0, y1;
+        int st = hub_ready(), hit;
+        menu_mouse_take(&mt);
+        pc_ui_dialog_place(q, NULL, 0.5f, 1, 0, &y0, &y1);
+        hit = pc_ui_dialog_hit(y1, "CANCEL", NULL, 0, mt.x, mt.y);
+        if (st > 0) {
+            nm.sub = NS_NONE;
+            host_log("lobby: the hub is connected: its game starts\n");
+            sys->gm_mode = 0;
+            r = 2;
+        } else if (st < 0) {
+            char t[TR_TEXT_MAX];
+            uint32_t d = 0;
+            int code = hubc_error(&d);   /* (first: d is its detail) */
+            hub_error_text(code, d, t, sizeof(t));
+            hub_cancel();
+            nm.sub = NS_NONE;
+            say(t);
+            CallSystemSe(0, 1);
+        } else if ((mt.left && hit == 0) || mt.right || nm.esc_edge || (press & (AdvGetOkButton() | AdvGetCancelButton()))) {
+            hub_cancel();
+            nm.sub = NS_NONE;
+            CallSystemSe(0, 0);
+            host_log("lobby: HUB cancelled\n");
+        }
+        nm_background();
+        if (nm.sub == NS_HUB) pc_ui_dialog(y0, y1, 0.303f, q, NULL, 0.5f, 0xFFC8C8C2, 1, "CANCEL", NULL, 0, 0);
+        break;
+    }
+    case NS_REQ: {   /* a join request from the co-op hub (HUB.md 5.8): ACCEPT / DECLINE / MUTE, DECLINE chosen first */
+        static const char* const b[3] = { "ACCEPT", "DECLINE", "MUTE" };
+        unsigned int press = Pad[AdvWork.PortId].press;
+        char who[40], q[TR_TEXT_MAX];
+        float y0, y1;
+        int hit;
+        uint32_t pid = 0;
+        nm_background();
+        if (!hub_request_waiting(who, sizeof(who), &pid) || pid != nm.req_pid) { nm.sub = NS_NONE; break; }   /* (timed out, cancelled) */
+        tr_snprintf(q, sizeof(q), tr("%s asks to join your game."), who);
+        menu_mouse_take(&mt);
+        pc_ui_tight_apos(1);
+        pc_ui_dialog_place(q, NULL, 0.5f, 1, 0, &y0, &y1);
+        hit = pc_ui_dialog_btns_hit(y1, b, 3, mt.x, mt.y);
+        if (hit >= 0 && (mt.moved || mt.left) && hit != nm.req_sel) { nm.req_sel = hit; CallSystemSe(0, 2); }
+        if (press & BTN_LEFT) { nm.req_sel = (nm.req_sel + 2) % 3; CallSystemSe(0, 2); }
+        else if (press & BTN_RIGHT) { nm.req_sel = (nm.req_sel + 1) % 3; CallSystemSe(0, 2); }
+        else if ((mt.left && hit >= 0) || (press & (AdvGetOkButton() | BTN_START))) {
+            nm.sub = NS_NONE;
+            CallSystemSe(0, nm.req_sel == 0 ? 3 : 0);
+            hub_ask_answer(pid, nm.req_sel == 0 ? HUB_ANS_ACCEPT : nm.req_sel == 2 ? HUB_ANS_MUTE : HUB_ANS_DECLINE);
+        } else if (mt.right || (press & AdvGetCancelButton()) || nm.esc_edge) { nm.sub = NS_NONE; CallSystemSe(0, 0); }   /* (it stays: its row) */
+        if (nm.sub == NS_REQ) pc_ui_dialog_btns(y0, y1, 0.303f, q, NULL, 0.5f, 0xFFC8C8C2, 1, b, 3, nm.req_sel);
+        pc_ui_tight_apos(0);
+        break;
+    }
     case NS_ASK: {   /* CLOSE LOBBY with a partner in it, a guest's LEAVE */
         const char* q = nm.ask_leave ? "Leave the lobby?" : "Close the lobby?";
         const char* q2 = nm.ask_leave ? "The host's lobby stays open." : "Your partner leaves too.";
@@ -2896,6 +3187,24 @@ static int nm_frame(void)
         if (nm.sub == NS_NONE) nm_draw(list, n);
         else nm_background();   /* (opened this frame: its own drawing starts next frame) */
     }
+    if (!r && hub_test() && nm.page == NP_LOBBY && !nm.sub) {   /* test aid (RECVX_HUB_TEST=1, hub_check.sh): RECVX_HUB_LOBBY=
+                                                       "start:F" the host starts F frames after a partner came in, "solo:F" F frames
+                                                       after the lobby opened (with or without one), "close:F" it
+                                                       closes the lobby F frames after it opened, "pw:F" it sets a room password
+                                                       F frames after it opened, "leave:F" a guest leaves F frames after it was in */
+        const char* a = getenv("RECVX_HUB_LOBBY");
+        int in = !strncmp(a ? a : "", "close", 5) || !strncmp(a ? a : "", "pw", 2) || !strncmp(a ? a : "", "solo", 4) || (lb.role ? g_coop.state == COOP_CONNECTED : partner_in());
+        nm.test_f = in ? nm.test_f + 1 : 0;
+        if (a && strchr(a, ':') && nm.test_f == atoi(strchr(a, ':') + 1)) {
+            printf("test: lobby %.5s\n", a);
+            fflush(stdout);
+            if ((!strncmp(a, "start", 5) || !strncmp(a, "solo", 4)) && !lb.role) { nm.asked = 1; r = nm_start(); }
+            else if (!strncmp(a, "close", 5) && !lb.role) nm_close_lobby();
+            else if (!strncmp(a, "pw", 2) && !lb.role) nm_room_pw("secret");
+            else if (!strncmp(a, "leave", 5) && lb.role) nm_leave_lobby();
+        }
+    }
+    if (!r && nm.to_hub) { nm.to_hub = 0; r = 1; }   /* (a lobby from the co-op hub ended: the title enters the hub, hub_back) */
     AdvEasySetTextureList(0);   /* the title's texture list again (the font and the models set theirs) */
     if (r) lobby_close(r != 1);
     return r;
@@ -2908,6 +3217,11 @@ int pc_lobby(void)
     char note[64];
     if (lb.open && !br_screen && !g_new_menu && coop_biorand_offer(NULL)) br_screen = 1;   /* a guest: the host's BioRand seed, offered there
                                                                                               (the new lobby offers it itself) */
+    if (hb_screen) {   /* the co-op hub's game (hub_glue.c): a new game, Normal (hub_new_game makes it the hub's) */
+        hb_screen = 0;
+        sys->gm_mode = 0;
+        return 2;
+    }
     if (wn_screen) {   /* WHAT'S NEW (whatsnew_menu.c): 1 back to the menu */
         title_font();
         if ((r = pc_whatsnew())) wn_screen = 0;
@@ -2921,6 +3235,18 @@ int pc_lobby(void)
     if (up_screen) {   /* the update dialog (update_menu.c): 1 back to the menu */
         title_font();
         if ((r = pc_update_menu())) up_screen = 0;
+        return r;
+    }
+    if (bm_screen) {   /* the benchmark's screens, Recommended Settings (bench_glue.c): 1 back to the menu, 2 the benchmark's new game */
+        title_font();
+        if (!(r = pc_bench_menu())) return 0;
+        bm_screen = 0;
+        if (r == 2) sys->gm_mode = 0;   /* (Normal, as the hub's game) */
+        return r;
+    }
+    if (cv_screen) {   /* the CHD question and its conversion (chd_menu.c): 1 back to the menu */
+        title_font();
+        if ((r = pc_chd_menu())) cv_screen = 0;
         return r;
     }
     if (iu_screen) {   /* the question about older imports (import_menu.c): 1 back to the menu, 2 the IMPORT screen */

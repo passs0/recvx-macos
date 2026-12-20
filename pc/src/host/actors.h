@@ -123,6 +123,15 @@ const char* appear_group(int chr);    /* the list's group of chr (the lobby's mo
 #define ACTOR_ENEMY 5                   /* 5..10: "Enemy Models"' models (pc/glue/enemymdl_glue.c), one per model a room shows */
 #define ACTOR_CAST 11                   /* 11..16: the cutscene cast's models (pc/glue/cast_glue.c), one per model a room shows */
 #define ACTOR_SLOTS (ACTOR_CAST + 6)
+/* the co-op hub's model cache (pc/glue/hub_ghost.c, docs/HUB.md 5.4): HUB_MODELS slots after the story's, one per distinct
+   model the ghosts show, each posed and drawn once per ghost wearing it (as the variants' slots per enemy); their models
+   in the spawner's pool (the hub's room has no enemies). Only the hub sets them; ACTOR_SLOTS' loops never see them */
+#define ACTOR_HUB ACTOR_SLOTS
+#define HUB_MODELS 8
+#define ACTOR_ALL (ACTOR_HUB + HUB_MODELS)
+int  actor_tris(int who);               /* the triangles slot who's model draws (its strips), 0 none shown */
+struct ML_WORK;
+int  actor_model_tris(const struct ML_WORK* m);   /* ... of a model (a work's mlwP) */
 #define ACTOR_PART 10000   /* past ACTOR_MODELS + ACTOR_IMPORT_MAX */
 int  actor_set(int who, int idx);       /* 1 = shown (a failed entry is not retried) */
 int  actor_shown(int who);
@@ -138,6 +147,7 @@ struct BH_PWORK;
 struct O_WRK;
 void actor_pose(int who, struct BH_PWORK* src);   /* after src's bhSetMotion and bhCalcModel */
 void actor_draw(int who);               /* bhPutModel: the caller sets camera matrix, lights, textures state */
+struct O_WRK* actor_head_part(int who); /* its head part (ponytail, sunglasses) as posed, NULL none */
 struct BH_PWORK* actor_work(int who);   /* its work (model, node matrices), NULL when none is shown */
 void actor_weapon_hands(int who, struct O_WRK* wpn, int n);   /* the weapon models' hand pieces hidden while slot who shows an imported model (it has its own hands) */
 void actor_fire_fx(void);   /* after actor_pose(0, plp): the muzzle flash our control started this tick moved to the model's hand (actor_glue.c) */

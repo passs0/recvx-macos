@@ -6,16 +6,28 @@
 #include "textures.h"
 #include "stream.h"
 #include "../ps2_platform.h"
+#include <stdlib.h>
 #include <string.h>
 
 uint8_t gs_mem[GS_MEM_SIZE] __attribute__((aligned(64)));
 /* the memory the functions below work on: gs_mem, or a scratch buffer while a native texture
    is decoded (gs_mem_scratch_begin/end) */
 uint8_t* gs_memp = gs_mem;
-static uint8_t gs_mem_scratch[GS_MEM_SIZE] __attribute__((aligned(64)));
+/* on the heap, not in the image: host memory, and the i686 image (code and static game memory) must end below
+   0x40000000 (docs/ARCHITECTURE.md "The window is 256 MB"). Zeroed on its first use, as the .bss array it was */
+static uint8_t* gs_mem_scratch;
 static uint8_t clut_saved[GS_CLUT_STATE_SIZE];
 
-void gs_mem_scratch_begin(void) { gs_memp = gs_mem_scratch; gs_clut_state_save(clut_saved); }
+int gs_mem_scratch_begin(void)
+{
+    if (!gs_mem_scratch) {
+        uint8_t* block = calloc(1, GS_MEM_SIZE + 63);
+        if (!block) return 0;
+        gs_mem_scratch = (uint8_t*)(((uintptr_t)block + 63) & ~(uintptr_t)63);   /* (64-byte aligned, as gs_mem) */
+    }
+    gs_memp = gs_mem_scratch; gs_clut_state_save(clut_saved);
+    return 1;
+}
 void gs_mem_scratch_end(void) { gs_memp = gs_mem; gs_clut_state_restore(clut_saved); }
 
 /* ---- block arrangement inside a page ---- */
@@ -305,6 +317,7 @@ void gs_local_to_local(void)
     uint32_t ssax = gs.trxpos & 0x7FF, ssay = (gs.trxpos >> 16) & 0x7FF;
     uint32_t dsax = (gs.trxpos >> 32) & 0x7FF, dsay = (gs.trxpos >> 48) & 0x7FF;
     uint32_t rrw = gs.trxreg & 0xFFF, rrh = (gs.trxreg >> 32) & 0xFFF;
+    gs_why = GS_WHY_READ;
     gs_flush();
     for (uint32_t y = 0; y < rrh; y++)
         for (uint32_t x = 0; x < rrw; x++)
@@ -322,6 +335,7 @@ void gs_exec_download(uint8_t* dst, uint32_t bytes)
     uint32_t rrw = gs.trxreg & 0xFFF, rrh = (gs.trxreg >> 32) & 0xFFF;
     int bits = psm_bits(spsm);
     uint32_t i = 0, x = 0, y = 0;
+    gs_why = GS_WHY_READ;
     gs_flush();
     gs_rt_to_mem(sbp, sbw, spsm, ssax, ssay, rrw, rrh);
     while (rrw && y < rrh && i + (bits >= 8 ? (uint32_t)bits / 8 : 1) <= bytes) {   /* the rectangle, at most the destination */
@@ -420,7 +434,7 @@ void gs_clut_load(uint64_t tex0)
     /* the pending batch decodes its texture with the CLUT it had: flushed before a load that
        changes it (the game reloads the same CLUT before each strip: no flush; RECVX_AB bit 32:
        before each load), and before slots are written into GS memory under it */
-    if (gs_ab_off(32) || ntex_pending(cbp / 32, cbp / 32 + 1)) gs_flush();
+    if (gs_ab_off(32) || ntex_pending(cbp / 32, cbp / 32 + 1)) { gs_why = GS_WHY_CLUT_SLOT; gs_flush(); }
     ntex_before_access(cbp / 32, cbp / 32 + 1);
     {   /* gs_read_pixel(fmt, cbp, 1, clut_pos(i)) through the offset table: the address is cbp * 256 + clut_off */
         const uint16_t* off = clut_off[cpsm == 0 ? 0 : cpsm == 2 ? 1 : 2][entries == 256];
@@ -437,7 +451,7 @@ void gs_clut_load(uint64_t tex0)
         else
             for (uint32_t i = 0; i < (uint32_t)entries; i++)
                 memcpy(&nb[(csa * 16 + i) & 511], gs_memp + ((base + off[i]) & (GS_MEM_SIZE - 1)), 2);
-        if (memcmp(nb, clut_buf, sizeof(nb))) { gs_flush(); memcpy(clut_buf, nb, sizeof(nb)); gs_clut_ver++; }
+        if (memcmp(nb, clut_buf, sizeof(nb))) { gs_why = GS_WHY_CLUT; gs_flush(); memcpy(clut_buf, nb, sizeof(nb)); gs_clut_ver++; }
     }
 }
 

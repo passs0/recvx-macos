@@ -28,6 +28,12 @@ const PlacerDef placer_defs[] = {
     { "handgun_ammo", "Handgun Bullets",  1080, PLK_ITEM, { 5 }, -1, 12 },
     { "first_aid",    "First Aid Spray",  3040, PLK_ITEM, { 1 }, -1, 20 },
     { "ink_ribbon",   "Ink Ribbon",       1080, PLK_ITEM, { 3 }, -1, 31 },
+    /* the co-op hub's props (docs/HUB.md 6.5): the palace office's desk (RM_1090 node 4 with its subtree: the computer,
+       the papers, the pens and the chair behind it; front +z, 20 x 13 x 14), a row of four lockers of the training facility's
+       locker room (RM_3050 node 34, the grey metal ones along its south wall; front +z, 20 x 18 x 6.4; its single locker,
+       node 59, stands open and empty) */
+    { "office_desk", "Office Desk",       1090, PLK_PIECE, { 4, -1 }, -1, 0 },
+    { "locker",       "Lockers",          3050, PLK_PIECE, { 34, -1 }, -1, 0 },
 };
 #define NDEFS ((int)(sizeof(placer_defs) / sizeof(placer_defs[0])))
 

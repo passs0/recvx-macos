@@ -27,6 +27,7 @@
 #include "../../decomp/include/ps2/veronica/prog/ps2_NaMatrix.h"
 #include "../../decomp/include/ps2/veronica/prog/ps2_NinjaCnk.h"
 #include "../src/host/placer.h"
+#include "../src/host/hub.h"
 #include "../src/host/bindings.h"
 #include "../include/pc_parse.h"
 #include "../include/pc_disc32.h"
@@ -39,7 +40,7 @@ void host_log(const char* fmt, ...);
 const unsigned char* actor_room_file(int rm, int* len, unsigned char** scratch, int* cap);   /* actor_glue.c */
 void actor_tex_free(int* entries, int* heap);
 
-#define KEEP (160 << 10)                /* all models with their work (the nine: 131 KB); inside the address window */
+#define KEEP (320 << 10)                /* all models with their work (the eleven: about 200 KB); inside the address window */
 #define NODES 24
 #define TEXN 16
 #define TEX_MARGIN 32                   /* texture entries and heap left for the rooms to come (as actor_glue.c) */
@@ -372,7 +373,9 @@ static int load_type(int t)
     obj = (const ETTY_WORK*)(rf + (unsigned int)rw->objp);
     itm = (const ETTY_WORK*)(rf + (unsigned int)rw->itmp);
     for (i = 0; i < rw->ene_n; i++) ne += ene[i].flg & 0x1;
-    if (ne) { why = "the source room has enemies"; goto fail; }   /* (their texture lists would come before the objects') */
+    /* (their texture lists would come before the objects'; a piece of the room model takes the room's own list, the first
+       whatever follows, room.c bhSetRoom) */
+    if (ne && d->kind != PLK_PIECE) { why = "the source room has enemies"; goto fail; }
     nobjs = rw->obj_n > 4 ? rw->obj_n - 4 : 0;
     mdltab = h->hed01;
     texn = rd32(rf + h->hed04);
@@ -473,7 +476,7 @@ void placer_frame(void)
 {
     int i, sel;
     if (sys && plp && room_ready()) extras_load();   /* (not only --dev) */
-    if (!g_dev_tools || !sys || !plp) return;
+    if (!g_dev_tools || !sys || !plp || pc_hub_on()) return;   /* (the co-op hub: no placer, HUB.md 5.2b; its props are extras_load's) */
     g_placer.in_room = room_ready();
     if (!g_placer.in_room) return;
     g_placer.stg = sys->stg_no; g_placer.rom = sys->rom_no; g_placer.rcase = sys->rcase; g_placer.ply = sys->ply_id;
@@ -605,6 +608,7 @@ void placer_draw(void)
 {
     int i, sel, ex;
     if (!rom || !sys || !plp || !cam.mtx) return;
+    if (pc_hub_on()) hub_ghost_draw();   /* the co-op hub's ghosts (hub_ghost.c: lit as players; the light set up again below) */
     ex = extras_here();
     if (!g_dev_tools && !ex) return;
     sel = g_placer.sel;

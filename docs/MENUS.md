@@ -22,7 +22,7 @@ under the panel). Eight categories on the left:
 | CAMERA AND HUD | CAMERA (Camera Mode: Fixed / Over Shoulder / First Person, Camera Lighting and Fog), THIRD-PERSON CAMERA (field of view, aiming field of view, shoulder; Advanced ▸ distances, height and shoulder offset), FIRST-PERSON CAMERA (Field of View, HUD, Body), HUD (HUD, position, style, Crosshair) |
 | CONTROLS | TOUCH (Android only: Touch Controls, Size, Opacity, Stick, Look Sensitivity, Vibration on Press, Edit Touch Layout), INPUT (Fixed-camera Movement, devices, Control Type ▸ = the game's KEY CONFIG, Button Icons, Vibration), MOUSE, CONTROLLER (Advanced ▸ dead zones), BUTTONS (Customize Keyboard and Mouse ▸, Customize Controller ▸) |
 | DISPLAY | WINDOW, PICTURE (aspect, brightness, contrast, gamma, Screen Position ▸ = SCREEN SETUP, Monitor Test ▸ = MONITOR ADJUSTMENT), WIDESCREEN, INFO (Show Frame Rate, Performance Graph: F1's Performance section as a panel in the top right corner; not saved) |
-| GRAPHICS | Preset (Original Look / Enhanced / Custom), QUALITY, MOTION, TEXTURE PACK, Advanced ▸ (renderer) |
+| GRAPHICS | Preset (Original Look / Enhanced / Custom), QUALITY (with Item Glint: Original / Brighter; Original Look sets Original), MOTION, TEXTURE PACK, Advanced ▸ (renderer) |
 | AUDIO | volumes, Output (Stereo / Mono, the game's AUDIO SETUP) |
 | LANGUAGE | always shown (Language reads English without an imported one), Import Languages ▸ (IMPORT's LANGUAGES in place) |
 | CO-OP | PERSONAL (Player Name, name tag, ping, hide IP, follow host), HOSTING, CONNECTION (Connection, Co-op Server: EU / US / Custom / None, with Custom its Custom Server) |
@@ -82,7 +82,7 @@ the same screen with Game Type BioRand, on its BIORAND category. Categories:
 | RULES | Save Without Ink Ribbons, Extra Item Boxes and Herbs, Headshots and Piercing, Break Free Pushes Enemies (Off / Auto / On; [ENEMIES.md](ENEMIES.md#breaking-free)) |
 | ENEMIES | Extra Enemies, Rearranged Enemies, Enemy Randomizer, Enemy Pool (Custom: Enemy Rates), Max Enemy Types per Room, Randomize Event Enemies (those three greyed while the randomizer is off), Enemy Randomizer Seed (Confirm: type it), RANDOM SEED |
 | CHARACTERS | YOU: You Look Like (Original / Chosen Model / Random), Claire and Chris (Same Look / Separate Looks), Your Look ▸ or Claire's Look ▸ and Chris's Look ▸ (the 3D picker: Confirm, a click or a tap opens it; left / right do nothing, the row shows the chosen look and a page's arrow), Random From (Story Characters / Any Model / Custom: Your Random Looks) with Random, In Cutscenes, Advanced ▸, Import Characters ▸ (IMPORT > CHARACTERS, shown in place), then a row per imported game with models: Umbrella Chronicles, Darkside Chronicles, Outbreak File 2, Code: Veronica (Dreamcast) (Off / On, Off at first: the game's models in the lists and random pools; [ACTORS.md](ACTORS.md) "Imported games"). STORY CHARACTERS IN CUTSCENES: Story Characters (Original / Swapped / Any Model / Custom: Story Character Looks), Keep Their Look. MONSTERS YOU FIGHT: Enemy Models ▸ (a model per enemy type, the zombies as one row; [ENEMIES.md](ENEMIES.md) "Enemy models"). MONSTERS IN CUTSCENES: Cutscene Monsters (Original / Any Monster / Like Story Characters (only with Story Characters on) / Custom: Monster Looks). VOICES: Voices Match Used Character, Extra Mouth Movement (greyed while voices are off) |
-| BIORAND | only with Game Type BioRand. SEED (Seed: Confirm types it; RANDOM SEED, COPY / PASTE SEED STRING), DOORS (4), ITEMS (Randomize Items, Allow Alternative Routes, Hidden Key Items, Show Randomized Item Models, Item Pool and Weapons ▸ with the 22 detail rows), a note that BioRand changes no enemy here, Check for BioRand Updates |
+| BIORAND | only with Game Type BioRand. SEED (Seed: Confirm types it; RANDOM SEED, COPY / PASTE SEED STRING), DOORS (4), ITEMS (Randomize Items, Allow Alternative Routes, Hidden Key Items, Show Randomized Item Models, Item Pool and Weapons ▸ with the 22 detail rows), a note that BioRand changes no enemy here, Check for BioRand Updates. With Game Type BioRand (the co-op host's too, never a guest's) the installed BioRand program is checked for an update in the background at most once a day (biorand.h `biorand_auto_check`; START GAME too, without waiting); only a newer, not skipped one opens BioRand's dialog over GAME SETUP: YES, LATER, SKIP THIS VERSION (flow 6) |
 
 The value preview shows, for every CHARACTERS row, **IN CUTSCENES THIS GAME** (who looks like whom: Claire and Chris,
 the other story characters, the monsters, the voices); for START GAME what starts (READY or "generates first", game type,
@@ -126,17 +126,36 @@ next room).
 **LOAD GAME** (native saves) names the modifiers in effect at the bottom: "Game Setup: Extra Enemies, ... Change in the
 pause menu." (they apply to a loaded game as they always did); nothing when none is on.
 
-**MULTIPLAYER** (P3; the player's side is in [COOP.md](COOP.md) "The new MULTIPLAYER screens"): MULTIPLAYER (HOST GAME,
-JOIN GAME, Co-op Settings, BACK); HOST GAME opens the lobby at once with the room code (or the join address and code);
+**MULTIPLAYER** (P3; the player's side is in [COOP.md](COOP.md) "The new MULTIPLAYER screens"): MULTIPLAYER (HUB, HOST GAME,
+JOIN GAME, Co-op Settings, BACK; HUB is the co-op hub, below); HOST GAME opens the lobby at once with the room code (or the join address and code);
 JOIN GAME is one page; the lobby's host edits GAME SETUP in it (Edit Game Setup, Your Character: the same row screen,
 the session stays open) and starts it; a guest says READY, reads the host's GAME SETUP ("Set by the host.", what the host
 changed flashes), keeps its own YOU, and generates the host's BioRand game in the lobby when it has another one.
 The lobby is laid out as mockup 06 (P4): the two players' models side by side on the left, each one's name above it and
 its state under the name (Host / Guest, the partner's Ready or Not ready and the ping), the room code (or the join
 address) and the GAME SETUP box right of them, the rows below the box (the host: START GAME, Edit Game Setup, Room
-Password with a server, Your Character, COPY ROOM CODE, REMOVE PARTNER, CLOSE LOBBY; Start From is in Edit Game Setup's
+Password with a server, Listing (Private / Public, the hub's listing: below), Your Character, COPY ROOM CODE, REMOVE PARTNER, CLOSE LOBBY; Start From is in Edit Game Setup's
 OVERVIEW). CLOSE LOBBY with a partner in it, and a guest's LEAVE (also Cancel, Esc or a right click), ask YES / NO
 first. With a controller the host's bar also shows Start (START GAME) and Triangle (Copy Code / Copy Address).
+
+**The co-op hub** ([HUB.md](HUB.md) 5.6, 5.14; new menu only, Menu Style Legacy has no HUB): MULTIPLAYER > **HUB** first
+asks "Connecting to the hub..." (a dialog with CANCEL; the hub's error text on the help line when it fails), then the hub's
+game starts. In the hub its screens are **pages of PAUSE** (`hub_menu.c`, drawn in level 0's place in PAUSE's look, the
+hub keeps running): the **HUB TERMINAL** (CREATE GAME, PUBLIC GAMES, INVITES, HALLS, PLAYERS, SETTINGS, CLOSE), opened by
+the terminal prop, the status button, PAUSE > HUB (then BACK returns to PAUSE); the locker's **CHARACTER MODEL** (M6:
+the title's 3D look picker over PAUSE, HUB.md 5.14); a player's page (INVITE, MUTE / UNMUTE, HIDE /
+UNHIDE; from PLAYERS or the action button facing a ghost); and the prompts (a dialog over INVITES: ACCEPT / DECLINE /
+MUTE, DECLINE chosen first; joining asks "Do you really want to join ...'s lobby?", NO first). List pages (PUBLIC GAMES,
+INVITES, HALLS, PLAYERS, the muted and hidden players) use the whole width in rows of 22 px and scroll; menu pages have the
+pause's rows and its right panel. Value rows change with Left / Right (or their arrows), PUBLIC GAMES also with L1 / R1;
+Cancel, Select, Esc or a right click go back; on Android taps choose rows and arrows (checked on the tablet in M5, HUB.md 5.16). PAUSE > CO-OP gets **REQUESTS** while a join request waits (HUB.md 5.8).
+The lobby's **Listing** row (host): Private by default (HOST GAME), Public needs a co-op server and no password (setting
+a room password makes it Private); from the hub's CREATE GAME it is what was chosen there. Private again once that co-op
+session ends. The hub's SETTINGS page ends with **Your ID** (`Name#XXXX [1A2B-3C4D]`, an info row: what the others'
+prompts show of us). The hub's CREATE GAME page (HUB.md
+5.17): Listing, GAME SETUP and BIORAND (the next game's setup in PAUSE's row screen, as the lobby's Edit Game Setup without
+START GAME and BioRand's dialogs), CREATE (the game is listed and the host stays in the hub; an accepted request opens
+the lobby) or CANCEL GAME, OPEN LOBBY.
 
 **WHAT'S NEW** (both menus) shows the changelog of the version being played, so nobody has to look it up elsewhere.
 Its button is in the title menu's top right corner (top left in Arabic), apart from the menu's rows: a click on it, or
@@ -162,7 +181,9 @@ row's: "OPTION ▸ LANGUAGE ▸ IMPORT ▸ LANGUAGES"); Back returns to the row.
 BioRand's Seed) open the **character grid**: A-Z (SHIFT: a-z), 0-9, `. - :` and the signs
 `_ # ! ? ' ( ) + / , ; % ~`, SPACE, DELETE, PASTE, OK. The controller moves on it and types the cell; Triangle (Y)
 deletes the last character, Start is OK, Cancel leaves the text as it was. The keyboard types at the same time (Backspace,
-Enter, Esc, Ctrl+V), the mouse clicks cells. A seed and the room code start empty (OK on nothing keeps the old one); a
+Enter, Esc, Ctrl+V), the mouse clicks cells. The Enter or Esc that closes a field is the field's alone: the keyboard is no
+pad and no menu key while a field is open and afterwards until every key is up (`bindings.c kb_typed`; else the same
+Enter opened the field again, the same Esc also left the page; `pc/tools/text_enter_check.sh BIN OUTDIR` checks it). A seed and the room code start empty (OK on nothing keeps the old one); a
 name starts with the old one. Player Name and Custom Server are typed in SETTINGS > CO-OP now (before: the F3 window).
 A password shows as dots (the font's `・`, in Korean the US font's). The ASCII signs every game font draws as pictures
 (`#` biohazard, `$` crown, `&` heart, `*` spade, `< = >` arrow heads and "AA", `@` circle, `[ \ ] ^ { | }` and `` ` ``)
@@ -250,6 +271,7 @@ pressed last). A hold (Default) fills a gold bar under its icon.
 | GAME SETUP in the lobby (`setup_lobby_open`, `pc_setup_lobby`, `setup_lobby_start`), a guest's view of the host's values (`setup_host_value`), what the host changed (`setup_track`), the lobby's summary (`setup_lobby_lines`) | `pc/glue/setup_glue.c` |
 | The character grid: its cells, moves, field rules, the READY note (pure, ctest `textgrid`) and its box | `pc/src/host/textgrid.h`, `pc/tests/test_textgrid.c`, `pc/glue/text_grid.c` |
 | PAUSE > CO-OP; TRADE ITEMS's trade key (`coop_trade_menu`) | `pc/glue/pause_glue.c`, `pc/glue/coop_glue.c` |
+| The co-op hub's pages in PAUSE (HUB TERMINAL, CHARACTER MODEL, a player's page, the prompts), the note line in play; their requests, prompts and texts | `pc/glue/hub_menu.c`, `pc/glue/hub_glue.c` (HUB.md 5.14) |
 | A co-op guest generates the host's BioRand game from the lobby (`pc_biorand_flow_open(3)`) | `pc/glue/biorand_menu.c` |
 | EXTRA > IMPORT in the new look (`import_menu_open`, `import_menu_run`: the IMPORT screen's pages and dialogs drawn on the row screen's panel, breadcrumb and category list, `ui_frame_import`), and in place from SETTINGS / GAME SETUP (`ML_IMPORT`, or a shortcut whose home is an IMPORT category) | `pc/glue/import_menu.c`, `pc/glue/ui_rows.c` |
 | The memory card's saves copied (`save_import_card`: the IMPORT screen's and the settings table's action) | `pc/src/host/lobby_io.c` |

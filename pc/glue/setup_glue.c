@@ -32,6 +32,7 @@
 #include "../src/net/biorand_dl.h"
 #include "../src/net/coop_proto.h"
 #include "../src/net/net.h"
+#include "../src/net/hub_proto.h"
 #include "../src/import/import.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,7 +48,8 @@ int pc_ui_text_wrap(float x, float y, float w, const char* s, float sc, unsigned
 void pc_title_word_newgame(float cx, float y, unsigned int col, unsigned int shadow);   /* lobby_glue.c */
 void pc_lobby_models(const Setting* s, int c);   /* lobby_glue.c: the 3D model page for a look row */
 unsigned coop_partner_import_id(void);           /* coop_glue.c: the partner's cast_import_id (the cast's imports, cast_glue.c) */
-void pc_biorand_flow_open(int what, int d);      /* biorand_menu.c: its dialogs for START GAME (1), the update check (2), Import BioRand Pack (4), a message (5) */
+void pc_biorand_flow_open(int what, int d);      /* biorand_menu.c: its dialogs for START GAME (1), the update check (2), Import BioRand Pack (4), a message (5),
+                                                    the automatic update check's offer (6) */
 int  pc_biorand_flow(void);
 void pc_biorand_menu_close(void);
 void overlay_request(int which);                 /* overlay.cpp: an F-key window (4: F9, import) */
@@ -135,6 +137,18 @@ static const char* bio_string(char* buf, int n) { biorand_seed_encode(bio(), buf
 /* the installed pack is this setup's (START GAME plays it as it is) */
 static int bio_ready(void) { char t[BIORAND_SEED_CAP]; return biorand_pack() && (!BIORAND_GENERATES || !strcmp(biorand_seed_string(), bio_string(t, sizeof(t)))); }
 static int bio_at(const MenuRow* m) { return m->kind == ML_BIO ? biorand_opt_find(m->ref) : -1; }
+/* BioRand's automatic update check (biorand.h): GAME SETUP with Game Type BioRand is "the BioRand menu" (NEW GAME's,
+   EXTRA > BIORAND, the co-op host's; never a guest's or in game). The check runs in the background; its offer opens
+   here as GAME SETUP's dialog (flow 6) once it has answered, between two frames of the rows, never over another dialog. */
+static int bio_auto(void)
+{
+    if (!gs.type || gs.flow || (ctx() != SC_NEWGAME && ctx() != SC_LOBBY_HOST)) return 0;
+    biorand_auto_check();
+    if (!biorand_auto_offer()) return 0;
+    gs.flow = 6;
+    pc_biorand_flow_open(6, 0);
+    return 1;
+}
 
 /* ---------------------------------------------------------------- the looks (YOU) */
 static int look_original(void) { return g_appear_per ? appear_choice(g_coop.chr, 0) == 0 && appear_choice(g_coop.chr, 1) == 0 : g_coop.chr == 0; }
@@ -308,7 +322,10 @@ const char* setup_row_lock(const MenuRow* m)
                            || (m->kind == ML_ACTION && (m->arg == SA_BIO_RANDOM || m->arg == SA_BIO_PASTE || m->arg == SA_BIO_CHECK))))
         return "Set when the game started.";
     if (!BIORAND_GENERATES && m->kind == ML_BIO) return BIORAND_NO_PACK;   /* (the pack's options, read-only) */
-    if (c == SC_LOBBY_HOST && g_coop.start >= 3 && m->kind == ML_VAR && (m->arg == SV_GAME_TYPE || m->arg == SV_DIFFICULTY))
+    if (c == SC_HUB && m->kind == ML_ACTION && (m->arg == SA_BIO_CHECK || m->arg == SA_BIO_PASTE))   /* (their dialogs and the
+                                                    clipboard's answer are the title's: the lobby's GAME SETUP has them) */
+        return "Opens in your lobby.";
+    if ((c == SC_LOBBY_HOST || c == SC_HUB) && g_coop.start >= 3 && m->kind == ML_VAR && (m->arg == SV_GAME_TYPE || m->arg == SV_DIFFICULTY))
         return "Set by the save: Start From is a save.";
     if (m->ref && !strcmp(m->ref, "Quick Start")) {   /* (proposal §2.2, §2.4) */
         if (c == SC_INGAME) return "Only before the game starts.";
@@ -500,6 +517,7 @@ static int start_game(void)
     int d = pc_newgame_difficulty(-1);
     if (ctx() == SC_LOBBY_HOST) return UR_START;   /* (the lobby starts it: a save, or setup_lobby_start) */
     if (ctx() != SC_NEWGAME) return UR_STAY;
+    if (gs.type) biorand_auto_check();   /* (in the background: the game starts as it would; an update is offered next time) */
     if (gs.type && !bio_ready() && !BIORAND_GENERATES) { ui_rows_say(tr(BIORAND_NO_PACK)); CallSystemSe(0, 1); return UR_STAY; }   /* (Android) */
     if (gs.type && !bio_ready()) {   /* BioRand's dialogs: generate (and download it first), then start */
         bio_saved();
@@ -647,6 +665,8 @@ int setup_info(const MenuRow* m, int line, char* buf, int n, unsigned int* col)
     boxed = k;
     /* below the box, grey: BioRand's state or the seed the modifiers use, and when rules can change */
     if (ctx() == SC_NEWGAME && gs.type) snprintf(lines[k++], 128, "%s", tr(bio_ready() ? "BioRand: ready." : BIORAND_GENERATES ? "BioRand: will generate at start (about 20 s)." : BIORAND_NO_PACK));
+    else if (ctx() == SC_HUB && gs.type)   /* (generating needs the title's screens: in the lobby, after an acceptance) */
+        snprintf(lines[k++], 128, "%s", tr(bio_ready() ? "BioRand: ready." : BIORAND_GENERATES ? "BioRand: generates in your lobby at START GAME (about 20 s)." : BIORAND_NO_PACK));
     else if (eo()->rand || eo()->place || eo()->extra || eo()->cast || look_now() == 2) snprintf(lines[k++], 128, tr("Enemy Randomizer Seed: %d"), eo()->seed);
     snprintf(lines[k++], 128, "%s", tr(guest() ? "Set by the host; your look (YOU) is yours." : ctx() == SC_INGAME ? "Rules apply from the next room."
                                                                                     : "Rules can also be changed later from the pause menu."));
@@ -851,6 +871,7 @@ int pc_game_setup(void)
         if (r == 2) { gs.flow = 0; pc_game_setup_close(); host_log("setup: START GAME: BioRand generated, the game starts\n"); return 2; }
         return 0;
     }
+    if (bio_auto()) return 0;
     switch (ui_rows_run(AdvWork.PortId, 1)) {
     case UR_BACK: r = 1; break;
     case UR_START: r = 2; break;
@@ -889,6 +910,21 @@ void setup_lobby_close(void)
     g_setup_ctx = SC_NEWGAME;
 }
 
+/* the co-op hub's CREATE GAME (hub_menu.c, M6): the next game's setup edited in the hub, in the pause's row screen (level
+   4), as the host's lobby edits it (every value lives where the lobby's does, so the lobby that opens after an
+   acceptance starts with it); START GAME is not there and BioRand's dialogs are locked ("Opens in your lobby."): they
+   need the title. cat: the category to show first (-1 OVERVIEW). setup_hub_close when the row screen is left */
+void setup_hub_open(int cat)
+{
+    g_setup_ctx = SC_HUB;
+    gs.flow = gs.pasting = 0;
+    gs.bio_loaded = 0;
+    ui_rows_open(MS_SETUP, "HUB TERMINAL>CREATE GAME>GAME SETUP");
+    if (cat >= 0) ui_rows_goto(cat, NULL);
+    host_log("setup: GAME SETUP in the hub (the next game's)\n");
+}
+void setup_hub_close(void) { if (g_setup_ctx == SC_HUB) g_setup_ctx = SC_NEWGAME; }
+
 /* the host's Game Type in the lobby (not saved, as NEW GAME's; the lobby starts it as the old lobby rule BIORAND, ini biorand) */
 void setup_lobby_type(int on) { gs.type = on != 0; }
 int  setup_lobby_bio(void) { return gs.type; }
@@ -907,6 +943,7 @@ int setup_flow_frame(void)
    on or off for it), 1 BioRand's dialogs first (setup_flow_frame: generate, then start) */
 int setup_lobby_start(int d)
 {
+    if (gs.type) biorand_auto_check();   /* (in the background: the game starts as it would; an update is offered next time) */
     if (gs.type && !bio_ready()) { bio_saved(); gs.flow = BIORAND_GENERATES ? 1 : 5; pc_biorand_flow_open(gs.flow, d); return 1; }   /* (Android: why not) */
     biorand_game(gs.type);
     sys->gm_mode = d;
@@ -924,10 +961,11 @@ int pc_setup_lobby(void)
         __atomic_store_n(&g_lobby_io.paste_req, 0, __ATOMIC_RELEASE);
         paste_end(g_lobby_io.paste);
     }
-    if (gs.flow) {   /* (Check for BioRand Updates) */
+    if (gs.flow) {   /* (Check for BioRand Updates, the automatic check's offer) */
         if (setup_flow_frame() == 2) { setup_lobby_close(); return 3; }
         return 0;
     }
+    if (bio_auto()) return 0;
     switch (ui_rows_run(AdvWork.PortId, 1)) {
     case UR_BACK: r = 1; break;
     case UR_START: r = 2; break;
@@ -1018,4 +1056,33 @@ int setup_lobby_lines(char out[][128], int max, int view, char* brief, int nb)
     }
     g_setup_ctx = keep;
     return n;
+}
+
+/* the host's game setup as the co-op hub lists it (HubSetup, docs/HUB.md 3.7): the lobby's values (no text: the viewer
+   words it in its own language); changes counted as the GAME SETUP box counts them */
+void coop_hub_opts(uint32_t* opts, uint32_t* opts2);   /* coop_glue.c: the session's Pose.opts / opts2 */
+void setup_hub(HubSetup* h)
+{
+    char mods[MOD_MAX][128];
+    const EnemyOpts* o;
+    int keep = g_setup_ctx, changes;
+    g_setup_ctx = SC_LOBBY_HOST;
+    o = eo();
+    memset(h, 0, sizeof(*h));
+    h->game_type = setup_get(&(MenuRow){ MC_OVERVIEW, NULL, ML_VAR, NULL, SV_GAME_TYPE }) ? 1 : 0;
+    h->difficulty = (uint8_t)(setup_get(&(MenuRow){ MC_OVERVIEW, NULL, ML_VAR, NULL, SV_DIFFICULTY }) % 3);
+    h->start = g_coop.start >= 3;
+    changes = modifiers(mods, 0);
+    for (int i = 0; i < menu_rows_n; i++) {   /* (the co-op rules not at their defaults, as setup_lobby_lines) */
+        const MenuRow* m = &menu_rows[i];
+        int s = menu_setting(m->ref), d;
+        if (m->cat == MC_COOP_RULES && m->kind == ML_SET && s >= 0 && menu_default(s, &d) && val(s) != d) changes++;
+    }
+    h->changes = (uint8_t)(changes < 255 ? changes : 255);
+    coop_hub_opts(&h->opts, &h->opts2);
+    h->extra = (uint8_t)(o->extra >= 0 && o->extra <= 8 ? o->extra : 0);
+    h->rando = (uint8_t)(o->rand ? (o->variety >= 0 && o->variety <= 2 ? o->variety + 1 : 2) : 0);
+    h->cast = o->cast ? 1 : 0;
+    h->seed_hash = h->game_type ? (uint32_t)bio()->Seed : 0;
+    g_setup_ctx = keep;
 }

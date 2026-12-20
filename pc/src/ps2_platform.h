@@ -37,6 +37,8 @@ typedef struct {
     int  sfx_volume;         /* 0-100 */
     int  rumble;             /* gamepad vibration strength 0-100 % (input/pad.c scePadSetActDirect) */
     int  interpolate;        /* enhanced mode: display-rate in-between frames of the 30 FPS game */
+    int  interp_rate;        /* Smoother Motion Rate: 0 a new image every round(refresh / 60)-th refresh (60 FPS, the default), 1 every refresh (render.c) */
+    int  interp_adaptive;    /* Adaptive Smoother Motion: fewer in-between images while the GPU cannot make them in time (render.c smo_*) */
     int  menu_smooth;        /* menus' 2D tagged for in-between frames too (view_glue.c pc_menu_tag) */
     int  frame_blend;        /* PS2_swap's 25% previous-frame blend (motion trail): 1 on, 0 off, -1 auto (off in enhanced) */
     int  screen_filter;      /* camera filter (vignette): 0 original 4:3, 1 stretched to the view, 2 off */
@@ -89,6 +91,7 @@ typedef struct {
     int  no_ink_ribbon;      /* typewriters save without an ink ribbon and use none (in co-op the host's; pc_no_ink_ribbon) */
     int  extra_objects;      /* "Extra Item Boxes and Herbs" (in co-op the host's; pc/glue/extras_glue.c, pc_extra_objects) */
     int  item_models;        /* "Show Randomized Item Models": BioRand item spots show the new item's ground model (pc/glue/itemmdl_glue.c) */
+    int  item_glint;         /* "Item Glint": 1 Brighter (pickups glint twice as often), 0 Original (pc/glue/itemmdl_glue.c itemmdl_glint) */
     int  break_free;         /* "Break Free Pushes Enemies": 0 Off, 1 Auto (with the Enemy Randomizer or Extra Enemies), 2 On
                                 (in co-op the host's; pc/glue/shove_glue.c) */
     int  save_system;        /* 0 native save files (<save_dir>/saves, default), 1 the memory card (<save_dir>/card0) */
@@ -109,6 +112,7 @@ extern int g_config_readonly;   /* 1: config_save writes nothing (recvx --voice-
 void overlay_init(void* window, void* gl_context);
 int  overlay_event(const void* sdl_event);   /* 1 if the overlay consumed it */
 void overlay_render(void);
+void overlay_render_again(void);   /* the overlay as overlay_render last drew it (gs_present_again) */
 void overlay_point(int flags, float x, float y);   /* render thread, before overlay_render: the shown frame's stream_point */
 struct TpsHud;
 void overlay_hud(const struct TpsHud* hud, float t);   /* ... and its HUD (stream_hud), the image at t (1: the frame's own) */
@@ -165,6 +169,8 @@ void ps2_gif_transfer(int path, const uint32_t* data, uint32_t qwc);
 
 /* cdvd.c */
 int  cdvd_open_image(const char* path);
+int  cdvd_is_chd(void);   /* 1: the game disc open is a CHD (its reads decode; glue/chd_menu.c offers an ISO) */
+const char* cdvd_path(void);   /* the game disc's image (as cdvd_open_image was given it) */
 int  cdvd_read_sectors(uint32_t lsn, uint32_t count, void* dst);
 int  cdvd_find_file(const char* path, uint32_t* lsn, uint32_t* size);
 

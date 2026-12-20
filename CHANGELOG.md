@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.9.1 (2026-12-18)
+
+> [!IMPORTANT]
+> Sorry for breaking Android with release 0.9.0. This hotfix fixes those crashes, an oversight while optimizing the
+> renderer for better performance.
+
+### Changes
+
+- **BioRand spoiler log**: a new **DOOR MAP** page for randomized doors shows which room leads where, by segment,
+  with the shortest route from your room to any other.
+
+### Fixes
+
+- **Missing room ambience**: rooms whose background sound differs from the room before were silent in some places,
+  such as the airport's submarine dock and office in Chris's part and the residence's front garden when you first come
+  down the stairs. Their background sounds now play.
+- **Android**: the game no longer closes suddenly in busy scenes, such as the first zombies in the graveyard or Claire
+  meeting Steve at the prison's main gate (a crash in the graphics since 0.9.0).
+- **HD texture packs** with RecompLauncher: a pack in the `mods/textures` folder next to the program is used again
+  while the launcher's data folder has none (0.9.0 ignored it without a word); best move it to the data folder's
+  `mods/textures` (the launcher's Open Mods Folder), as the launcher's updates replace the program's folder.
+- **Co-op**: the partner's imported character (Umbrella / Darkside Chronicles and the other imports) now shows in the
+  game and in the lobby when you have that import too, instead of turning into Claire (it already showed in the hub).
+  Both players need this version.
+
+## 0.9.0 (2026-12-17)
+
+### Changes
+
+- **BioRand updates**: when you use BioRand (Game Type BioRand, or starting a BioRand game), the game checks for a newer
+  BioRand at most once a day in the background and asks only if there is one: download, later or skip this version.
+- **BioRand spoiler log**: rooms and items show their full names instead of the game's short ones (e.g. "Military
+  Training Facility: Diorama room" instead of "T Facility: DR", "First Aid Spray" instead of "F. Aid Spray").
+- **Items**: items on the floor glint twice as often and faint glints are as bright as the rest (GRAPHICS > Item
+  Glint: Brighter, or Original); in BioRand games really small randomized items are drawn a bit bigger.
+- **Co-op hub**: MULTIPLAYER > **HUB** is a 3D lobby where you meet other players, list your game publicly and keep walking around until
+  you accept a request, ask to join one or invite someone, without passing codes around. The co-op lobby's new **Listing** row (Private by
+  default) puts a game without a room password into the hub.
+- **Benchmark**: SETTINGS > GRAPHICS > Run Benchmark plays a 3-minute tour of demanding rooms with your settings and
+  saves a report (frame rates per room, graphics card, settings) in the game's `benchmark` folder, to attach to a bug
+  report. Your saves and settings are not touched.
+- **Recommended settings**: a new install picks its graphics settings (anti-aliasing, banding reduction, Smoother
+  Motion rate) from a short measurement of the graphics card at the first start; existing installs
+  keep theirs. SETTINGS > GRAPHICS > Recommended Settings shows the recommendation any time before applying it.
+- **RecompLauncher**: the game can be installed, updated and started through RecompLauncher (each release
+  carries its `recomplauncher.json`); started from it, the game keeps its data in the launcher's data folder and leaves
+  updates to the launcher.
+- **Faster rendering of alpha-tested strips**: pipes, grates and similar see-through geometry are drawn with far fewer GPU
+  draw calls (the Antarctic Base's pipe corridor: about 1,100 -> 150 a frame, in-between images 3,200 -> 470).
+- **Android**: much faster rendering in heavy rooms (e.g. the exhibition hall, the tiger statue elevator, the
+  guillotine room: from 15-20 to 50-60 fps on a Snapdragon 7s Gen 2 tablet).
+- **Android**: fewer hitches on phones and tablets with fast and slow processor cores: the game now runs on the fast
+  ones (a Snapdragon 7s Gen 2 tablet's slowest game frames: from 25-40 ms to 10-16 ms).
+- **Smoother Motion at 60 FPS**: on displays faster than 60 Hz (e.g. 120 Hz tablets and monitors) Smoother Motion now
+  shows a new image about 60 times a second, evenly spaced, for about half the graphics load. The new setting
+  "Smoother Motion Rate" (GRAPHICS) brings back a new image at every refresh (Display Rate).
+- **Adaptive Smoother Motion** (new setting, GRAPHICS, off by default): when the graphics card can't keep up, fewer
+  in-between images, still evenly spaced, instead of uneven skips; more come back when it can.
+- **Faster anti-aliasing at high Internal Resolutions**: with the Internal Resolution well above the window (e.g. 4x
+  on a 720p or 1080p screen), FXAA, SMAA and Deband now work at the window's resolution and look the same: SMAA about
+  twice as fast there (integrated Radeon, 4x on 720p: 6.8 -> 2.5 ms a frame).
+
+### Fixes
+
+- **Randomize Voice Lines**: a character drawn as a monster (e.g. with Cutscene Models "All models") no longer makes a
+  burst of monster sounds for every piece of a sentence that is split over several voice lines; it makes its sounds once
+  for the whole sentence, as a replaced voice line already did.
+- **Randomize Voice Lines**: four quick back-to-back lines (Alfred, Wesker, Steve) are now replaced as one line instead
+  of two replacements talking over each other.
+- **Text fields** (player name, room code, password, server, seeds): pressing Enter to confirm no longer opens the
+  field again right away, and Esc to cancel no longer also leaves the settings page.
+- **Imported models** (e.g. The Darkside Chronicles' characters) in cutscenes no longer show the original
+  character's hands as well when holding something, such as Steve's guns.
+- **Co-op**: a partner whose game or connection stalled for more than 15 seconds no longer comes back with an empty
+  inventory (the host kept, and saved, an empty copy of its items). Only the host needs this update.
+- **Android**: the computer terminals (e.g. the 1971 and VERONICA passwords), the temperature dial, the monitor
+  camera, the crane, the tanks, the Battle Game's character select and the game over question can be controlled
+  with the touch controls: the stick works as a d-pad on these screens.
+
 ## 0.8.4 (2026-12-13)
 
 ### macOS & Graphics Enhancements

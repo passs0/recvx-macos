@@ -207,6 +207,8 @@ code, nothing borrowed), the ini key in `pc/src/host/config.c`, and `pc/tests/te
 | `biorand_cli_cancel()` | the worker kills curl/wget/tar (or leaves the WinHTTP read loop) and ends `BRDL_CANCELLED` |
 | `biorand_cli_status(&s)` | any thread, cheap: `s.state`, `s.done` / `s.total` bytes, `s.error` |
 | `g_biorand_cli_digest` | ini `biorand_cli_digest`: the installed archive's `sha256:<hex>` |
+| `biorand_auto_start()`, `biorand_auto_state(d)` | the automatic update check's own thread (the API only; ARCHITECTURE.md "BioRand update check"): `BRDL_AUTO_ANSWERED` with the nightly's digest, or `BRDL_AUTO_FAILED` (logged only) |
+| `g_biorand_check_time`, `g_biorand_skip` | ini `biorand_check_time` (its last answer, Unix seconds), `biorand_skip` (SKIP THIS VERSION's digest) |
 
 **Polling** (each frame of the progress screen):
 
@@ -1300,12 +1302,80 @@ an arrow, the new item's) and **BY SEGMENT** (each segment with its start and en
 icons, then its rooms and their spots; rooms of no segment last) or, without doors, **BY PART**; a **KEY ITEMS ONLY**
 toggle (key item spots highlighted in either case); the room the player is in is marked "(you are here)" and shown
 first on opening; scrolled into a group, its heading stays pinned at the top. Item names are the game's in its language
-(`g_cheat.names`), else BioRand's split at its capitals. Messages instead of the list: no BioRand game, no log in the
+(`g_cheat.names`), else BioRand's split at its capitals. Full names, not the game's short ones (user request 2026-12-15):
+the 18 rooms the save menu names have its short names ("T Facility: DR", "Ant. Base: CR", "Prison: Obs. R"), so the
+spoiler log takes ours (`tp_place_full`, `teleport.c` `full[]`: "Military Training Facility: Diorama room", ...; the
+teleport lists keep the game's), and the English game's short item names are written out (`spoiler_menu.c`
+`full_items`: "F. Aid Spray" First Aid Spray, "M.Gun Bullets", "A.Rifle Bullets", "Sp. Alloy Emblem", "Chem.Storage Key",
+"Sq. Valve Handle", and "Clement {" / "Clement |", the inventory font's alpha and sigma, as Clement Alpha / Sigma). Messages instead of the list: no BioRand game, no log in the
 pack, a file that is not a BioRand log, no spots.
 
 Input: up/down a row, left/right (L2/R2, Page Up/Down) a page, Home/End, L1/R1 the previous/next group, Triangle the
 view, Square the key items, Select the player's room; the mouse wheel (three rows), a click on a view, the toggle, the
 scroll bar or CLOSE; F8, Escape, the cancel button, START or a right click close it. Its texts are in the ten languages.
+
+**DOOR MAP** (2026-12-17, a graph since the same day; the third view, only when the log has door segments; `spoiler.c`
+`SpDoor`, `spoiler_route`, `spoiler_layout`): the doors of the `Connected` lines. `Connected A:da [keys] to B:db (locked #N)` is room A's door da
+to B (arriving at B's door db, the keys are the ones A's side asks for) and the way back, B's door db to A, unless B's side is
+`(always)` (a one-way passage, e.g. `6000:255 to 7000:255`, the plane to Antarctica); B's side `(locked #N)`
+(BioRand locks it from B's side: it opens from A's) marks the way back "(opens from the other side)" (in the game such a far side is
+open; a route takes it only when there is no other way). A door to itself (`Connected 4080:0 to 4080:0`, the dead ends
+after `-> null`: BioRand's lock of a door it left unconnected, which CVX does not have) is "(leads back into this
+room)" and no route takes it; door 255 is a passage without a door ("Passage"). The rooms the doors name are rooms of
+the log too; a name two of them share (a room's story cases, 5000 / 5001, 5010 / 5011; Claire's and Chris's generator
+room 7070 / A070) gets its file on the map, "Airport: Hangar (RM_4011)". Only the randomized doors are in the log: a
+room's vanilla exits BioRand kept are not shown.
+
+*The graph.* A node is a room in a segment: a box framed in the segment's colour with the room's full name inside
+(up to three lines, at the zoom's size, made smaller to fit; hidden when too small to read or not all in the graph's
+area; the chosen room's name is always in the panel). Each room is in the segment whose `Connected` lines name it
+(`SpDoor.seg`); BioRand uses a room once, except that a segment's end room is the next segment's start room (it holds
+the doors of both: its own segment's, then the locked door into the next), so that room is a node in both segments,
+each with that segment's doors, and the two are joined by one orange line: the only line between segments. (Until
+2026-12-18 such a room was drawn only as the next segment's start, so every door of its first segment to it was drawn
+as a line from that segment into the next one's start, several per boundary.) A line joins two rooms a door leads
+between (one line for a pair of rooms; an arrow head where it is one-way; the route's in yellow); the keys a door asks
+for sit at the line's middle as their icons (from zoom 0.6); a room with doors that lead back into it has an orange mark
+at its top right corner. The player's room is framed green (both nodes of a segment's end room; far out also a halo),
+the route's target pink, the rooms on the route yellow, the chosen room white. Each segment is a group on a tinted area
+with its heading ("SEGMENT 2", rooms whose doors are in no segment "OTHER ROOMS"). Laid out by `spoiler_layout` (pure
+C, ctest `spoiler`): per group the columns are the breadth-first door distance from the segment's start room (its
+doors both ways; nodes it does not reach start further columns to the right), each column ordered by its neighbours'
+places in the column before, then after (barycentres, six sweeps) and centred; nodes 128 x 60 world units, 96 / 40
+apart; the groups in the segments' order, left to right in rows about twice as wide as the map is high. Deterministic
+(the log's order only, no randomness) and without overlaps (the test checks both, and that each door joins two nodes
+of its segment and only a segment's end room has a second node, on a made-up 150-room log and on any log given as its
+argument: `test_spoiler log_pl0.txt`; all 475 logs of the BioRand audit pass). The layout is made once per log (a heap
+block, `Map`, with the view's state), not per open.
+
+*The view.* It opens on the player's room (any of its story cases with doors), chosen and in the middle at zoom 0.85
+(a node about 110 px wide in the game's 640). The graph's area is the whole width (in widescreen the margins too)
+between the route line and the panel. Gamepad: the left stick moves the view, the right stick (up / down) and L2 / R2
+zoom, the d-pad chooses the nearest room that way (the view follows when it leaves the area), Confirm routes to the
+chosen room (again: no route), L1 / R1 step through ALL SEGMENTS, each segment and OTHER ROOMS (each fitted into the
+view, the others dimmed, their lines still shown), Select goes back to the player's room, Triangle the next view.
+Mouse: a drag moves the view, a click chooses a room, a click on the chosen one routes to it, the wheel zooms about the
+pointer, a click on a door row in the panel chooses the room it leads to, a click on the segment chooser (tab row,
+right) or its arrows steps it. Touch: the same with a finger (the first finger is the mouse), two fingers pinch
+(`touch.c pinch`: `MenuMouse.pinch`, the log of the fingers' distance ratio, only for fingers off the on-screen pad on
+a screen with mouse support). Zoom 0.03 .. 3. The view eases to its target (a third of the way a frame).
+
+*The panel* (under the graph): the chosen room's line (name, "(you are here)" or its enemy, `RM_` file and code), then
+its doors in up to three columns of four: "Door 3", an arrow, the room it leads to (green the player's, pink the
+target), "(one-way)" / "(opens from the other side)" / "(leads back into this room)", the keys' icons. Over the graph
+the route line: ROUTE: n doors and the target (or no way, or a hint). The panel lists all of a room's doors (a
+segment's end room: both segments'); a click on a door row chooses the node it leads to.
+
+*The route*: the fewest doors from the player's room to the room confirmed (`spoiler_route`, breadth first; a way back
+that opens from the other side only when there is no other way); kept while the pack is.
+
+Tests: ctest `spoiler` (the layout's rules), the headless views below (`RECVX_KEYS` / `RECVX_INPUT` with
+`RECVX_DUMP_FRAMES`). Seen again (2026-12-18, names in the boxes, one line per segment boundary) with a player's
+3-segment seed and two 4-segment audit seeds at 640x480, 1280x720 (Arabic), 1920x1080 (also Japanese) and 3840x2160.
+Seen (2026-12-17) with the generated door seeds `MAP1` and `QX7D` at 640x480, 1280x720 (Arabic), 1280x800, 1920x1080,
+2560x1600 (the tablet's size, with the touch pad) and 3840x2160: the player's room, the whole seed, each segment, a
+route, zoomed in with names, keys, one-way arrows, the self-door marks. The ten languages' texts: ctest
+`menu_tr`.
 
 **The pause.** F8 (hotkey row "Spoiler Log", `B_SPOILER`, ini `key_dev_spoiler`; for everyone since 2026-11-09, was `--dev` only; the main thread's
 `spoiler_key`) asks for the game's own PAUSE (`system.c bhSysCallEvent`, under its own conditions: in play, no event,
@@ -1318,7 +1388,10 @@ co-op (the partner's game runs on). An F8 that finds no pause within three frame
 file's size or time changed), into one heap block freed on the next read and at the exit; the text is freed after the
 parse. The icons are the trade screen's textures (`pc_item_icons`, user 4: loaded from ITEM AFS file 145 into its
 static buffer while the screen is open, released when it closes; the room's textures are never touched). The rows are
-a static array (6 KB) rebuilt in place. Nothing else is allocated per open.
+one heap array (6 KB, made at the first open and kept: not in the i686 image's 0x40000000 window, where the door map's
+code left a few KB; `spoiler_menu.c` and `spoiler.c` are built with `-Os` for the same reason) rebuilt in place; the
+door map's layout and view another (`Map`, 5 KB). Nothing else is
+allocated per open.
 
 **Tests (2026-11-08, Linux and mingw build; job dir `biorandlog/`, not committed):** `t.sh` (BIORAND > START, a teleport
 to 0/11, F8: the list, a scroll, L1/R1, the views, the toggle, Page Down, the mouse on the views, the wheel; Escape,
@@ -1389,6 +1462,13 @@ pickups") shows the new item instead of the old one. Picking it up is unchanged 
   arena for at least the original's node count. The spot is moved up or down so the new model's lowest point is where
   the original's was (`rest_shift`; its nodes' rotations are not counted). A spot whose room effect or light follows a
   node the new model lacks keeps its own model.
+- **Small models grow** (2026-12-15, `grow`, always on): a new model whose largest side is under 1.5 units (the green
+  herb pot and the grenade rounds are about 1.5..1.7, the handgun bullets 2.3; an ink ribbon or magnum bullets 1.0, the
+  F. Aid Spray 0.5, keys and mixed herbs 0.3..0.9) is scaled up to 1.5, at most 1.6 times: its vertices, node
+  translations and bounding spheres in the spawn-pool copy, once at the room load (no cost per frame; normals as they
+  are, so it is lit the same). `rest_shift` then puts the grown model's lowest point where the original's was, so it
+  grows up from its floor or shelf. A model with vertex chunks other than 51/41 stays as it is. The pickup's trigger
+  and record are untouched; an item at its own spot is never scaled. The log line gives `size <largest side> x<factor>`.
 - **Lifetime**: the swapped spots' original `ML_WORK`s are put back before the room's textures are released
   (`spawn_release` from `bhReleaseMainTexture`, and on `njReleaseTextureAll`), so the room's own release is the
   original's and nothing points at the copy any more; every frame `itemmdl_check` makes sure a swapped spot's copy is

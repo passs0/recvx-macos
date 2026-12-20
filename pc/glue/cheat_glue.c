@@ -16,6 +16,7 @@ void bhSetMessage(int mes_typ, int mes_idx);   /* message.h (its macros.h clashe
 #include "../src/host/placer.h"
 #include "../src/host/lang.h"
 #include "../src/host/coop.h"
+#include "../src/host/hub.h"
 #include "../src/net/coop_proto.h"
 #include "pc_rules.h"
 #include <stddef.h>
@@ -55,7 +56,7 @@ unsigned int pc_noclip(void)
 {
     static int flew, base, room;   /* base: floor number at take-off, in that room */
     int mode = g_cheat.noclip, v;
-    if (plp != &ply) return 0;
+    if (plp != &ply || pc_hub_on()) return 0;   /* (the co-op hub: no noclip, HUB.md 5.2b) */
     if (mode == 2 && plp->mode0 == 1 && (v = pad_noclip_vertical())) {
         if (!flew) { flew = 1; base = plp->flr_no; room = coop_room_key(); }
         plp->py += v;   /* a unit per frame; the player is about 17 tall */
@@ -132,7 +133,7 @@ int pc_unlock_held(int item)
 {
     const unsigned int* t = (const unsigned int*)rom->evtp;
     int part, ok;
-    if (!key_item(item)) return 0;
+    if (!key_item(item) || pc_hub_on()) return 0;   /* (the co-op hub: no unlocking, HUB.md 5.2b) */
     part = pc_script_part(t, (unsigned int)(bhScePtr - (const unsigned char*)t));
     ok = pc_unlock_rule(1, part, *bhScePtr, sys->stg_no, sys->rom_no, has_spot(item));
     if (ok && part == 0 && recording && !evaluating) note_site(item);
@@ -287,7 +288,7 @@ int pc_unlock_examine(void)
     static unsigned char turn;   /* a spot for several items (the proofs, the jewels): each press the next */
     unsigned char ids[4];
     int n = 0;
-    if (!g_cheat.unlock || plp != &ply || !(sys->cb_flg & 0x200) || sys->flr_idx >= (unsigned int)rom->flr_n) return 0;
+    if (!g_cheat.unlock || plp != &ply || !(sys->cb_flg & 0x200) || sys->flr_idx >= (unsigned int)rom->flr_n || pc_hub_on()) return 0;
     {
         const ATR_WORK* z = &rom->flrp[sys->flr_idx];
         const unsigned char p[4] = { z->prm0, z->prm1, z->prm2, z->prm3 };
@@ -444,6 +445,7 @@ void cheat_put_player(float x, float z, int ay)
 void cheat_room_warp(int stg, int rom, int pos, int rcase)
 {
     int c;
+    if (pc_hub_on() && !hub_test()) { host_log("warp: not in the co-op hub\n"); return; }   /* (every caller: F2, the test scenes, HUB.md 5.2b) */
     if (rcase < 0) rcase = sys->rcase;
     for (c = 0; c <= 9 && !room_case_exists(stg, rom, rcase); c++)
         if (room_case_exists(stg, rom, c)) { host_log("warp: room %d/%d has no case %d: case %d\n", stg, rom, rcase, c); rcase = c; }
@@ -483,9 +485,9 @@ static int teleport_refused(void)
    in the first slot and equips it with the inventory's WeaponSet; the item may carry its ammo
    kind, e.g. 4102 = 0x1006 grenade launcher with acid rounds; further entries fill the next
    slots; after a ';' another "frame:item:count" equips again later: a weapon switch).
-   RECVX_WARP="stage:room:frame:x:z:angle,..." puts the player at x/z facing `angle` once it has
+   RECVX_WARP="stage:room:frame:x:z:angle[:y:floor],..." puts the player at x/z facing `angle` once it has
    been `frame` game frames in that room (independent of how the room was reached, e.g. a
-   co-op join).
+   co-op join); with y and floor also at that height on that floor (flr_no: a camera area on another floor).
    RECVX_INF_AMMO=1 turns the infinite ammo cheat on, RECVX_UNLOCK=1 "Unlock all" (RECVX_UNLOCK="frame:0/1,..." switches
    it at those game frames); RECVX_NOCLIP="frame:mode,..." sets the
    noclip mode (0/1/2) at that game frame; it also logs the position every 15 game frames and any jump
@@ -543,8 +545,17 @@ static void scripted(unsigned int* inv)
     }
     if (wp && sscanf(wp, "%d:%d:%d:%f:%f:%d%n", &a, &b, &f, &x, &z, &c, &n) == 6 && sys->stg_no == a && sys->rom_no == b &&
         in_room >= f && !(sys->gm_flg & 0x9) && !(sys->cb_flg & 0x1)) {
+        float y;
+        int flr, m = 0;
         printf("test: warp to (%.1f %.1f) in %d/%d\n", x, z, a, b);
         cheat_put_player(x, z, c);
+        if (sscanf(wp + n, ":%f:%d%n", &y, &flr, &m) == 2) {   /* ":y:floor": on another floor (a camera area there) */
+            EXP_WORK* e = (EXP_WORK*)plp->exp0;
+            float dy = y - plp->py;
+            plp->py += dy; plp->pyb += dy; plp->flr_no = (char)flr; plp->flr_nob = (char)flr;
+            if (e) { e->fpy += dy; e->bpy += dy; e->bpyb += dy; e->spy += dy; e->ply += dy; }
+            n += m;
+        }
         wp = wp[n] == ',' ? wp + n + 1 : NULL;
     }
     {
@@ -861,7 +872,7 @@ int cheat_give(int id, int count, int box)
 {
     unsigned int* inv, w;
     int ply, i;
-    if (!sys || id <= 0 || id >= CHEAT_ITEMS) return CHEAT_GIVE_FULL;
+    if (!sys || id <= 0 || id >= CHEAT_ITEMS || pc_hub_on()) return CHEAT_GIVE_FULL;   /* (the co-op hub: nothing given, HUB.md 5.2b) */
     ply = sys->ply_id > 2 ? 0 : sys->ply_id;
     inv = &sys->itm[ply * 16];
     w = (unsigned int)id << 16 | (count & 0xFFFF);
@@ -874,6 +885,7 @@ int cheat_give(int id, int count, int box)
 }
 
 void devcine_frame(void);   /* --dev cutscene log (devcine_glue.c) */
+void bench_frame(void);     /* the in-game benchmark's tour (bench_glue.c) */
 void cheat_frame(void)
 {
     unsigned int* inv;
@@ -887,7 +899,8 @@ void cheat_frame(void)
     if (sys->mes_ip) read_names();
     placer_frame();   /* --dev object placer (placer_glue.c) */
     item_trace(inv);
-    if (sys->tk_flg && (sys->sp_flg & 0x2)) scripted(inv);   /* in game */
+    if (sys->tk_flg && (sys->sp_flg & 0x2) && (!pc_hub_on() || hub_test())) scripted(inv);   /* in game (the co-op hub: in a test run only, hub.h) */
+    bench_frame();
     unlock_switch();
     if (!(sys->cb_flg & 0x200000)) cheat_saving = cheat_loading = 0;   /* (bup_00.c TypewriterExit: the screen closed) */
 
@@ -900,6 +913,11 @@ void cheat_frame(void)
     if (g_cheat.inf_health && plp->hp < max_hp) plp->hp = max_hp;
 
     req = __atomic_exchange_n(&g_cheat.request, 0, __ATOMIC_ACQ_REL);
+    if (req && pc_hub_on()) {   /* the co-op hub: none of the tools that change the game (HUB.md 5.2b; the windows are closed there too) */
+        host_log("cheat: request %#x refused: not in the co-op hub\n", (unsigned)req);
+        g_cheat.result = "Not in the hub.";
+        return;
+    }
 #define ANYWHERE (CHEAT_SAVE | CHEAT_BOX | CHEAT_LOAD)
     if (req & ANYWHERE) {   /* during a screen fade (ENHANCED SETTINGS' rows run as OPTION fades the game back
                                in): kept until it ends, at most 60 frames, then decided as below */

@@ -125,3 +125,156 @@ a camera pan as a room is entered, a lever, a close-up (many of the 600 cinema e
   started, `test: scene timeout`; decide is pressed every 40 frames while a scene runs, for its messages, and
   decide/cancel while a screen it opened is up).
 * `RECVX_SCENE_LIST=path`: the list written there once read (with the save menu's room names).
+
+# Performance benchmark (`pc/tools/perf_bench.py`)
+
+Measures the same rooms, cameras and settings on one or two builds and compares them, so a version can be checked for
+performance regressions (Linux, Python 3 standard library only; needs the disc image and a GPU; not a ctest). It is
+the performance catalogue's method made repeatable: one process per room (a new game, `RECVX_TELEPORT` into the room,
+`RECVX_WARP` with height and floor to a point inside each camera's area), the per-frame `--profile` CSV
+([ARCHITECTURE.md](ARCHITECTURE.md#profiling-and-logging)), benchmark mode (vsync off, `RECVX_DISPLAY_HZ=1000`:
+images as fast as the render thread and GPU allow), `unshare -rn` (no network), a fresh save and mods folder per run.
+The camera points are read from the player's own disc at run time (`pc/tools/rdx.py`); the plan is kept in the run
+folder, nothing of the disc is in the repo.
+
+## Benchmarking two versions
+
+```sh
+export RECVX_ISO="$PWD/ISO/SLUS-20184 ROM.iso"
+# both builds, interleaved room by room (A B, B A, ...: machine drift cancels), then the comparison:
+pc/tools/perf_bench.py bench quick old/recvx build64/pc/recvx --out /tmp/bench-0.8.5
+# or one run per version, compared later (a run folder is resumed when the command is given again):
+pc/tools/perf_bench.py run quick build64/pc/recvx --out runs/v0.8.5 --configs default,heavy
+pc/tools/perf_bench.py run quick build64/pc/recvx --out runs/v0.8.5-again --configs default,heavy
+pc/tools/perf_bench.py compare runs/v0.8.4 runs/v0.8.5 --noise runs/v0.8.5-again --confirm 1   # (flagged rooms re-run on both)
+```
+
+`compare` (and `bench`) print a markdown report, write `compare.md` and `compare.csv` (into B's folder or the bench
+folder) and exit with 1 when something regressed.
+
+* **Suites**: `quick` (about 10 minutes a config: the catalogue's pilot rooms and its worst rooms and cameras; fixed
+  cameras of 10 rooms, third person in 3), `full` (every room file: every camera, then third person at 2 points x 8
+  facings; hours; resumable), `android` (below). `--modes fixed|ots`, `--rooms RM_6090,...` narrow a suite.
+* **Configs** (`--configs`, comma list): `default` (the defaults: Auto resolution, Smoother Motion, no AA), `heavy`
+  (4x, SMAA, Smoother Motion, the HD pack from `--hd-pack` or the repo's `mods/textures` if there, read only), `user`
+  (a filtered copy of `--user-ini`: no co-op, disc paths, window, fps caps). `name+key=value` sets more ini keys or
+  `RECVX_` variables (`default+interpolate=0`, `default+RECVX_NATIVE3D=0`).
+* **Device**: `--gpu igpu` (default) uses Mesa's EGL vendor file (on the development machine the AMD iGPU), `--gpu
+  default` the EGL default device. `--size` the window (1280x720).
+* **Per sample**: fixed cameras 30 settle frames (their worst frame and texture uploads kept as `switch_*`), then 75
+  measured game frames; third person 12 + 28 frames a facing. Frames outside play are dropped.
+* **Run folder**: `meta.json` (git describe when the binary sits in a checkout, the version line of its log, the
+  binary's sha256, the `gl:` line, the EGL vendor file, size, settings, load at start and end), `plan.json`,
+  `state.json` (resume; a room that failed twice is skipped), `raw/<config>/<mode>/<room>.r<rep>/` (`prof.csv`,
+  `log.txt`, `recvx.ini`, `meta.json` with the load average sampled every 2 s), `segments.csv` (one row per camera or
+  facing: frame time p50/p95/p99, game thread mean/p50/p95/p99, render thread mean/p95, GPU ms per executed frame and
+  per image, images per second, draws, triangles, texture uploads, load, noisy) and `summary.md` (per room the worst
+  camera).
+
+## Thresholds and noise
+
+A metric regresses when B is worse than A by more than `--rel` (10 %) **and** more than its absolute step: `--abs-ms`
+(0.5 ms) for the times, 10 draws, 200 triangles, 0.5 MB uploads, 2 MB switch uploads. Images a second are listed but
+not judged (they also follow other programs on the GPU; the GPU's own ms do not). Fixed cameras are compared one by
+one; third person per room (the mean over its facings: the follow camera eases and enemies move, so a facing never
+shows quite the same picture twice).
+
+Each side counts with its best try of a camera (repeats and confirmation runs): background work only ever adds time.
+Repeats raise the relative threshold to the measured noise (the 90th percentile of the relative differences between
+repeats 0 and 1 of the same camera): `--repeat 2` in a run or bench, or `compare --noise RUN` with a second run of A.
+**Confirmation** (`--confirm N`; `bench` 1, `compare` 0): the rooms with a regression run once more on both binaries
+(interleaved, as `<room>.r100`, ...; `compare` takes the binaries named in the run folders), then the comparison is
+made again. This is what keeps short spikes out: other programs on the GPU are invisible to the load average, and a
+single camera of a single run can take twice its GPU time.
+
+## Machine load
+
+The load average is sampled every 2 s. Before each room the tool waits while load1 is above `--max-load` (default
+the larger of 4 and a quarter of the CPU threads; at most `--max-wait` s, then it runs anyway); rooms whose mean load
+was above it are marked noisy, run again at the end (`--reruns` times, 1 by default), and the quieter try is kept.
+Regressions found only on noisy samples are listed but do not fail the comparison. On a shared machine set
+`--max-load` to what it idles at (the 16-thread development machine with other agents' builds: 10) rather than letting
+every room wait. State the `gl:` line and the load with every number.
+
+## Android (`android` suite, the tablet)
+
+```sh
+pc/tools/perf_bench.py run android installed --out runs/tablet-0.8.5 --serial SERIAL [--install recvx-debug.apk] [--dry-run]
+```
+
+The debug app's `recvx_env` intent extra ([ANDROID.md](ANDROID.md)) carries the test aids (`RECVX_PROFILE_CSV` into
+the app's folder, `RECVX_TPS`); one app start per room, the CSV and the log pulled, the CSV removed. The device keeps
+its own settings. The rules are built in: the app's `save/recvx.ini`, `recvx.log` and `recvx-crash.log` are pulled
+first and pushed back at the end (a file that was missing is removed again), and the sha256 list of every file in the
+app's folder must be identical afterwards (exit 2 otherwise); `adb install -r` only, and only with `--install` (never
+an uninstall or a data clear); a lock screen stops the run at once; `adb kill-server` at the end. `adb` needs the
+sandbox off. `--dry-run` prints every adb command and touches nothing.
+
+ctest `tools_py` runs `pc/tools/test_perf_bench.py`: the comparison and the segment split on synthetic run folders.
+
+# In-game benchmark and recommended settings
+
+The player's side is [USER_GUIDE.md](USER_GUIDE.md#benchmark-and-recommended-settings). Code: `pc/glue/bench_glue.c`
+(the tour, the report, the screens at the title; game thread), `pc/src/host/recommend.c` (the first start's marker rules
+and the model, pure: ctest `recommend`), `pc/src/gs/gpu_probe.c` (the GPU probe, the first start's detection, the
+report's system lines; render thread), hooks in `config.c` (the marker), `host.c`, `render.c`, `pad.c` (the buttons held
+while it runs), `prof.c` (`prof_tap`), `cheat_glue.c`, `coop_glue.c` (`pc_quick_start`), `lobby_glue.c`.
+
+## The benchmark
+
+A new game started the hub's way (no opening movie, no BioRand, Claire, Normal) in the first room of perf_bench's
+`quick` suite; then each room: a teleport, 45 frames to enter, the 3 largest fixed cameras (perf_bench's standing point
+of each, from the room's camera areas in memory: 20 frames to settle, 55 measured) or over the shoulder (the largest
+area, 8 facings: 12 + 24); 10 rooms fixed, 3 over the shoulder, about 3 minutes. Health is kept full, cutscenes are
+skipped, the pad goes to the benchmark (a press cancels). Measured with the player's own settings (vsync and frame rate
+limit included: the frame times are what the player sees; GPU milliseconds are timestamps at the clock the GPU chose,
+so a GPU with time to spare looks slower per frame than in perf_bench's uncapped benchmark mode, and an executed
+frame's two timestamps also hold the gaps in which the GPU waits for the render thread: on the 4090 5-9 ms per executed
+frame against 0.02-0.1 ms per in-between image with a busy CPU; the per-image number is the GPU's own). Afterwards everything
+it changed is put back (third person, the profiler, the GPU timestamps) and `recvx.ini` is not written while it runs
+(`config_save` waits on `g_bench_hold`); the game goes back to the title and is gone with the next new game or load.
+
+Report: `<data folder>/benchmark/recvx-benchmark-<date>-<time>.md` and `.csv`. Compare reports (a player's against
+ours, or two versions):
+
+```sh
+pc/tools/perf_bench.py report their.csv ours.csv      # per room and camera: frame p95, game, render, GPU, FPS, busy; B.. in % of A
+```
+
+Headless (the reports in the session's own current directory):
+
+```sh
+cd /tmp/bench && __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json SDL_VIDEO_DRIVER=offscreen \
+  RECVX_BENCH=2 build64/pc/recvx "$RECVX_ISO" --skip-intro --size 1280x720 --save-dir /tmp/bench/save
+```
+
+`RECVX_BENCH=1` starts it at the first title menu without the question (`=2` also exits after the result screen; `=3`
+opens Recommended Settings' screen there, `=4` the benchmark's question), `RECVX_BENCH_ROOMS=n` keeps the first n rooms.
+
+Measured (2026-12-13, headless 1280x720, default settings, other programs loading the machine): the AMD iGPU
+(radeonsi, Mesa 26.2) 59.9 FPS shown of 60, GPU busy 31 %; the RTX 4090 60.0 FPS, 21 %. Dynamic Resolution on the
+iGPU at a handheld's heavy load (1440p window: Auto 3x, SMAA, Display Rate at 144 Hz): off 84 FPS of 144 ("the graphics
+card is the limit"), on 142 FPS (3x -> 2x -> 1x within the first seconds): the first start's detection turns it on
+for weak GPUs only (a stable resolution is worth more where the GPU keeps up).
+
+## Recommended settings
+
+`gs_gpu_probe`: an off-screen 1920 x 1080 target, a full-screen pass with 8 texture reads per pixel, timed between two
+`glFinish` (works on every driver, timer queries or not), batches doubled until one takes 15 ms, the best of five: GPU
+ms per million pixels. Reference: the AMD iGPU's 0.51 (the GPU of the performance catalogue's A/B); the RTX 4090 gives
+0.007. `rec_decide` (recommend.c) turns it with the display (Auto's scale at the desktop resolution, the refresh, Frame
+Rate Limit) into settings through the catalogue's cost model: the GPU share at 30 game frames a second and the image
+rate; weak (base above 85 %): Dynamic Resolution and Adaptive Smoother Motion (not even 1x: HD Textures off too);
+otherwise SMAA, else FXAA, while at most 55 %; Display Rate on a display above 75 Hz while at most 55 %; Deband while
+everything stays at most 35 %; Adaptive Smoother Motion above 45 %. The safety nets and HD Textures off are only ever
+added by a recommendation, never taken away.
+
+When: a fresh install only. `config_load` hands every line to `rec_ini_line`: without a file every touched key may be
+set; a file with `window_w`, `fixed_cam_version`, `coop_player_id` or `defaults_version` is the game's own (an existing
+install, of any version): nothing; otherwise (RecompLauncher's settings page wrote a partial file before the first
+start) only the touched keys it left out. Every save writes `defaults_version = 1`, so it never runs again on its own.
+The meaning of Auto is unchanged (Dynamic Resolution is its own key). Skipped in test runs (offscreen or dummy video
+driver, `RECVX_INPUT`): their fresh save folders keep the built-in defaults, so identity_check and the menu checks are
+unaffected; `RECVX_DETECT=1` forces it, `=0` never. `recvx.log`: `recommend:` lines (the probe, the decision, each key
+set). SETTINGS' Recommended Settings runs the probe between two frames on the render thread (the GL state it touches
+put back) and shows the changes before applying them.

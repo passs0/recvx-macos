@@ -11,6 +11,7 @@ extern "C" {
 }
 #include "prof.h"
 #include "cheat.h"
+#include "hub.h"
 #include "coop.h"
 #include "actors.h"
 #include "cast.h"
@@ -40,6 +41,7 @@ extern "C" {
 #include <imgui_impl_opengl3.h>
 #include <ctype.h>
 #include <float.h>
+#include <stdlib.h>
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
@@ -48,7 +50,7 @@ extern "C" void pad_set_game_input_enabled(int on);
 extern "C" void placer_poll(int f2_open), placer_overlay(void);   /* --dev object placer (placer_ui.cpp, English only) */
 
 static SDL_Window* win;
-static bool ready, visible, cheats_visible, coop_visible, import_visible, devcine_visible, account_visible, account_inline;
+static bool ready, drawn, visible, cheats_visible, coop_visible, import_visible, devcine_visible, account_visible, account_inline;
 static char account_password[128];
 static bool tps_key_wait;   /* the next key pressed becomes the third-person toggle key */
 /* the new menu (pause_glue.c) opens the F2 / F3 / F9 windows from the pause menu (game thread: a request);
@@ -574,8 +576,11 @@ static void settings_window(void)
                             : "Move forward or back and turn with your movement keys; use the mouse to look.\n"
                               "Change action buttons under Controls; F1 releases the mouse."));
         if (g_tps.pad_modern)
-            ImGui::TextDisabled(tr("Left stick: move and run. Right stick: look and aim.\n"
-                                "Set aiming, action, inventory and camera buttons under Controls."));
+            ImGui::TextDisabled("%s", tr(g_tps.pad_free_cam
+                                ? "Left stick: move and run. Right stick: look and aim.\n"
+                                  "Set aiming, action, inventory and camera buttons under Controls."
+                                : "Left stick: walk, turn and run. Right stick: turn, look and aim.\n"
+                                  "Set aiming, action, inventory and camera buttons under Controls."));
     }
     if (ImGui::CollapsingHeader(tr("Audio"), ImGuiTreeNodeFlags_DefaultOpen)) changed |= settings_imgui(SP_AUDIO);
     if (ImGui::CollapsingHeader(tr("Appearance"), ImGuiTreeNodeFlags_DefaultOpen)) changed |= settings_imgui(SP_APPEAR);
@@ -1817,6 +1822,7 @@ static void achievement_toasts(const Uint64 (&expires)[ACHIEVEMENT_TEST_COUNT], 
 
 static void overlay_frame(void)
 {
+    drawn = false;
     if (!ready) return;
     lang_fonts();
     coop_status_get(&cs);
@@ -1834,6 +1840,8 @@ static void overlay_frame(void)
         else if (w == 4) import_visible = g_dev_mode != 0;
         ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
     }
+    if (pc_hub_on()) cheats_visible = coop_visible = import_visible = devcine_visible = false;   /* the co-op hub: no tools, no co-op
+        window, however asked for (the keys, PAUSE; HUB.md 5.2b); F1's settings stay (their Cheats page is locked, settings.c) */
     if (pad_hold) {   /* (released: the game reads the controller again) */
         SDL_Gamepad* g = SDL_GetGamepadFromID(pad_hold_id);
         if (!g || !SDL_GetGamepadButton(g, (SDL_GamepadButton)(pad_hold - 1))) pad_hold = 0;
@@ -1952,6 +1960,7 @@ static void overlay_frame(void)
 #endif
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    drawn = true;
 }
 
 void overlay_render(void)
@@ -1959,4 +1968,12 @@ void overlay_render(void)
     tr_overlay(1);   /* our windows in English unless Translate Overlay Windows is on (lang.h) */
     overlay_frame();
     tr_overlay(0);
+}
+
+/* a refresh that shows the image before again (Smoother Motion Rate, gs_present_again): the same overlay over it, from
+   the draw data ImGui keeps until its next frame. No new frame: the overlay's windows, its input and the frame rate
+   it shows go at the rate of new images, as without the holds. */
+void overlay_render_again(void)
+{
+    if (ready && drawn) ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }

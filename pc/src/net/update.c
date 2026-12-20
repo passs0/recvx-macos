@@ -32,17 +32,15 @@ const char* update_installed(void)
     return s;
 }
 
-static int env_off(void) { const char* e = SDL_getenv("RECVX_UPDATE_CHECK"); return e && !strcmp(e, "0"); }
+int update_launcher(void) { const char* e = SDL_getenv("RECOMPLAUNCHER"); return e && !strcmp(e, "1"); }
+/* the updater's one gate: RECVX_UPDATE_CHECK=0 or RecompLauncher's start (no check, no offer, no install: update_install
+   needs the check's asset); update_start also skips the old install's cleanup under RecompLauncher */
+static int env_off(void) { const char* e = SDL_getenv("RECVX_UPDATE_CHECK"); return (e && !strcmp(e, "0")) || update_launcher(); }
 
 /* one request to GitHub's API: 1 and newest (and asset) from its release list */
 static int ask_github(void)
 {
     const char* url = SDL_getenv("RECVX_UPDATE_GITHUB_TEST");
-#ifdef _WIN32
-    const char* dir = SDL_getenv("TEMP");
-#else
-    const char* dir = SDL_getenv("TMPDIR");
-#endif
     char file[1100];
     char* body = NULL;
     size_t len = 0;
@@ -50,23 +48,7 @@ static int ask_github(void)
     if (!url) url = RECVX_UPDATE_GITHUB;
     cj.allow_file = !strncmp(url, "file:///", 8);
     if (!brdl_url_ok(url, cj.allow_file)) { host_log("update: cannot use %s\n", url); return 0; }
-    if (!dir || !*dir) dir = SDL_getenv("TMP");
-#ifndef _WIN32
-    if (!dir || !*dir) dir = "/tmp";
-#endif
-    if (!dir) return 0;
-    /* the answer in a file of the system's temporary folder (the game's folder may be read-only), one per process; POSIX:
-       made by us (mkstemp) before curl writes it, so no one else's file or link of that name is written through */
-#ifdef _WIN32
-    SDL_snprintf(file, sizeof(file), "%s/recvx-update-%llu.json", dir, (unsigned long long)SDL_GetCurrentThreadID());
-#else
-    {
-        int fd;
-        SDL_snprintf(file, sizeof(file), "%s/recvx-update-XXXXXX", dir);
-        if ((fd = mkstemp(file)) < 0) { host_log("update: cannot create a file in %s\n", dir); return 0; }
-        close(fd);
-    }
-#endif
+    if (!brdl_temp_file(file, sizeof(file), "recvx-update")) return 0;   /* (the system's temporary folder) */
     if (brdl_fetch(&cj, url, file, API_MAX, 1)) body = SDL_LoadFile(file, &len);
     SDL_RemovePath(file);
     if (!body) return 0;   /* (brdl_fetch logged why) */
@@ -141,6 +123,10 @@ void update_start(void)
 {
     static int once;
     SDL_Thread* t;
+    if (update_launcher()) {   /* nothing of ours runs, nothing is written beside the program */
+        if (!once++) host_log("update: started by RecompLauncher, which keeps the game up to date: no update check\n");
+        return;
+    }
     /* the last install's folder: its old files (Windows: the old executable, which ran then).
        ponytail: a second copy of the game started from the same folder during an install would delete it under it;
        a lock file if two copies in one folder ever install at once. */
@@ -158,8 +144,9 @@ int update_newest(char* out, int cap)
 {
     const char* fake = SDL_getenv("RECVX_UPDATE_FAKE");
     int s;
+    if (env_off()) return UPD_OFF;   /* (before the test aid: RecompLauncher's title shows no newer version) */
     if (fake) { SDL_strlcpy(out, fake, cap); return UPD_KNOWN; }
-    if (!g_config.update_check || env_off()) return UPD_OFF;
+    if (!g_config.update_check) return UPD_OFF;
     if ((s = SDL_GetAtomicInt(&state)) == UPD_KNOWN) SDL_strlcpy(out, newest, cap);   /* (SDL's atomics are full barriers) */
     return s;
 }

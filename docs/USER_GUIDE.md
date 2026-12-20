@@ -7,7 +7,8 @@ How to start the game, play it and change its settings, alone or in co-op. Docum
 ## Requirements
 
 - Your own disc image of *Resident Evil Code: Veronica X*, PS2, US release (**SLUS-20184**), as an
-  `.iso` file. Other regions are not supported. The image is read in place, nothing is copied.
+  `.iso` file or a `.chd` (MAME's compressed format, as `chdman createcd` or `createdvd` makes it; about 1.6 GB
+  instead of 1.9). Other regions are not supported. The image is read in place, nothing is copied.
 - **Windows** 10 or later, or **Linux** with glibc 2.34 or newer and the 32-bit (multilib) OpenGL,
   X11/Wayland and audio libraries (the 64-bit Linux build needs the 64-bit ones; see
   [Which build](#which-build)).
@@ -30,9 +31,24 @@ one does not, please report it with its `recvx.log`.
 ## First start
 
 1. Unpack the download and run `recvx.exe` (Windows) or `./recvx` (Linux).
-2. A file selector asks for the disc image. Pick your `.iso`; the game remembers it.
+2. A file selector asks for the disc image. Pick your `.iso` or `.chd`; the game remembers it.
 
 You can also pass the image on the command line (`recvx game.iso`) or drop it onto `recvx.exe`.
+A `.chd` plays the same game; the game unpacks what it reads as it goes, so a room loads a little
+later than from an `.iso` (a few hundredths of a second). The BioRand generator (BIORAND, NEW SEED)
+reads the disc itself and needs an `.iso`.
+
+**Converting a CHD to an ISO.** Loading from a CHD is slower and can lead to reading issues, so the title screen
+offers to convert it once (CONVERT NOW, LATER: asked again at the next start, DON'T ASK AGAIN). SETTINGS > GAMEPLAY >
+Convert Disc Image to ISO (shown while the disc is a `.chd`, at the title screen) does it any time. The ISO goes into
+the `disc` folder of the game's data folder (next to `save/`; under RecompLauncher its data folder, on Android the
+app's folder), named after the `.chd`; it needs about 1.9 GB free there, and the game says so when it does not fit.
+It takes about 10 seconds on a desktop PC; CANCEL stops it. Every part is checked against the CHD before the file
+gets its name, so a cancel or a crash never leaves a broken ISO (a `.part` file a crash leaves is deleted at the next
+start). An ISO of that name made from another `.chd` is kept: the new one is named `Name (2).iso`. The `.chd` stays as it is.
+From the next start the game plays from the ISO whenever it is given that `.chd` (picked, `--game`, or by
+RecompLauncher, which keeps passing the `.chd`), as long as both files are unchanged; the imports and BioRand use the
+ISO too. If the ISO is deleted or moved, the game plays the `.chd` again and offers the conversion again.
 On Windows a console window next to the game shows the log.
 
 ### Where your files are
@@ -50,13 +66,14 @@ folders.
 
 If the directory you start from has a `save/` folder, that directory is used instead (for `mods/`
 and the logs too); `--save-dir` picks another save folder. Two copies of
-the game with different save folders keep separate settings and saves.
+the game with different save folders keep separate settings and saves. Started from
+[RecompLauncher](#recomplauncher), all of it lives in the launcher's data folder instead.
 
 ### Command-line options
 
 | Option | Effect |
 |---|---|
-| `recvx PATH.iso` | use this disc image |
+| `recvx PATH.iso`, `--game PATH.iso` | use this disc image (`.iso` or `.chd`) |
 | `--save-dir DIR` | where saves and `recvx.ini` go |
 | `--windowed`, `--borderless`, `--exclusive`, `--fullscreen` | start in that display mode |
 | `--size WxH` | window size (default 1280x960) |
@@ -219,8 +236,8 @@ THIRDPERSON.md ("First person").
 
 | Action | Keyboard and mouse | Gamepad, Modern (default) |
 |---|---|---|
-| Move | W / S / A / D | left stick (pushed far: run) |
-| Camera | mouse | right stick |
+| Move | W / S / A / D | left stick (pushed far: run); Behind Character: up / down walk, left / right turn |
+| Camera | mouse | right stick; Behind Character: left / right turns you |
 | Run (hold) | Shift | X / Square |
 | Aim (Hold) | right mouse | LT / L2 |
 | Fire | left mouse | RT / R2 |
@@ -240,7 +257,10 @@ THIRDPERSON.md ("First person").
 **Gamepad Controls** (THIRD PERSON page):
 
 - **Modern** (default): the table above, as in the Resident Evil 2 and 4 remakes. With
-  **Aim Assist** on you get a gentle aim assist instead of the lock-on.
+  **Aim Assist** on you get a gentle aim assist instead of the lock-on. **Gamepad Camera Style** picks
+  how the sticks move you: **Behind Character** (default; the right stick turns you, the camera stays behind
+  you, the left stick walks forward / back and turns you, as far as it is pushed) or **Free Camera** (the right
+  stick turns the camera on its own, the left stick walks where it points on screen).
 - **Classic**: tank controls with the game's buttons, the camera behind you. Aim with RB / R1; the
   sticks and d-pad then move the crosshair.
 
@@ -281,7 +301,7 @@ pad only to the focused window: turn Steam Input off for the game.
 | F2 | cheats and tools |
 | F3 | co-op window |
 | F5 | the next camera: Fixed, Over Shoulder, First Person |
-| F8 | the BioRand spoiler log (in a BioRand game) |
+| F8 | the BioRand spoiler log (in a BioRand game; with randomized doors its DOOR MAP shows the rooms as a graph you can move and zoom, and the shortest route to a room) |
 | F9 | the import window (models and languages from other discs) |
 | F11 | windowed / fullscreen |
 | Page Up; F or Page Down | fly up / down (noclip cheat) |
@@ -316,14 +336,18 @@ widescreen, no intro or door animations, fast loading); turn them off for a PS2-
 | Show Frame Rate | On | counter at the top right |
 | Aspect Ratio | Widescreen | 3D fills the window, 2D and menus stay 4:3. Or Original (4:3), Stretch |
 | Internal Resolution | Auto | Auto follows the window, or 1x to 8x of 640x480. Above the window's size the picture is scaled down smoothly (supersampling) |
+| Dynamic Resolution | Off (Android: On) | with Internal Resolution Auto: lowered while the graphics card cannot keep up, raised again when it can |
 | Anti-Aliasing | Off | smooths the jagged edges of the 3D scene. SMAA keeps textures sharper, FXAA smooths more (also fine texture detail). Text, menus, the inventory, map and movies are never touched. Needs Hardware 3D Rendering. Costs more the higher the Internal Resolution; well above the window it is hardly needed |
 | Dithering | Off | reduces colour banding (visible steps in smooth gradients: dark fog, light falling off on walls, glows), which a CRT hid on the PS2. On keeps the 3D scene finer than the 256 levels a screen shows and spreads the in-between shades as a fine, fixed pattern. Deband also smooths the wider steps baked into some textures, softening faint texture detail a little. Text and other 2D are not dithered; menus, the inventory, map and movies stay exactly as with Off. With On, rooms show up to one level brighter than Off, as bright as on the PS2 (Off loses a level when the finished picture is copied). Needs Hardware 3D Rendering. On costs next to nothing; Deband costs about as much as FXAA (more the higher the Internal Resolution) |
 | Smoother Motion | On | smooth in-between frames up to your monitor's rate; gameplay stays at 30 FPS. Off: "vanilla" |
+| Smoother Motion Rate | 60 FPS | 60 FPS: a new image about 60 times a second, evenly spaced (every second refresh at 120 Hz: 60 a second; at 144 Hz: 72), for about half the graphics load on fast displays such as 120 Hz tablets. At 60 Hz nothing changes. Display Rate: one every refresh |
+| Adaptive Smoother Motion | Off | while the graphics card cannot make the in-between images in time, fewer of them, still evenly spaced (down to none), and more again when it can |
 | Smooth Menus | On | menus at the display rate too, quicker to react |
 | Motion Trails | Off | the PS2's motion trail. Auto: only in vanilla |
 | Cutscene Bars, Camera Vignette, Screen Effects | Full Width | in widescreen: Original (4:3), Full Width or Off |
 | Movie Zoom | Off | enlarges movies in widescreen to cut their black bars, never stretched |
 | Fog Intensity | 100% | 100% as on the PS2, 50% twice as far away, 0% none (also the black fog of dark rooms) |
+| Item Glint | Brighter | items on the floor glint twice as often, and the few with a faint glint glint as brightly as the rest. Original: as on the PS2 (also the Original Look preset). Each player's own |
 | Brightness, Contrast, Gamma | 0, 100%, 1.0 | picture calibration; a test pattern shows while one is selected |
 | Reset Picture Calibration | | back to neutral |
 | Hardware 3D Rendering, Texture Caching | On | faster drawing; leave on |
@@ -331,6 +355,12 @@ widescreen, no intro or door animations, fast loading); turn them off for a PS2-
 | HD Textures | On | use a pack in `mods/textures` (next start), see [HD texture packs](#hd-texture-packs) |
 | HD Font | Off | also the pack's font |
 | HD Menus | On | also replacements that redesign menus, title and inventory |
+| Recommended Settings | | measures the graphics card and shows what it would change (APPLY or CANCEL), see [Benchmark and recommended settings](#benchmark-and-recommended-settings) |
+| Run Benchmark | | a 3-minute tour of demanding rooms with your settings and a report, see [Benchmark and recommended settings](#benchmark-and-recommended-settings) |
+
+The defaults above are the built-in ones, which an existing install keeps. A new install picks Anti-Aliasing, Dithering (Deband),
+Smoother Motion Rate, Adaptive Smoother Motion, Dynamic Resolution and HD Textures from a short measurement of the
+graphics card at its first start, see below.
 
 Calibration: turn Brightness until the left square on the black strip is barely visible, Contrast
 until the right square on the white strip is.
@@ -355,7 +385,7 @@ until the right square on the white strip is.
 | Import Memory Card Saves | | copies the card's saves into save files |
 | Free Typewriter Saves | Off | typewriters save without an ink ribbon |
 | Extra Item Boxes and Herbs | Off | four more item boxes and eight blue herb planters in some rooms (helps with the randomizers); in co-op the host's |
-| Show Randomized Item Models | On | in a BioRand game an item on the floor looks like the item you will get, where some room of the game has a floor model of it (most items do; files and a few others keep their old look). From the next room; each player's own (also on GAME SETUP > BIORAND and the BIORAND screen's EXTRA OPTIONS) |
+| Show Randomized Item Models | On | in a BioRand game an item on the floor looks like the item you will get, where some room of the game has a floor model of it (most items do; files and a few others keep their old look). A really small one (a key, an ink ribbon, a spray) is drawn up to 1.6 times bigger, standing where the original stood; picking it up is unchanged. From the next room; each player's own (also on GAME SETUP > BIORAND and the BIORAND screen's EXTRA OPTIONS) |
 | Extra Enemies | Off | 1..8: each room that has enemies (not boss rooms, save rooms or the Battle Game) gets a random number of extra enemies from none up to this many, on average half of it; a room keeps its number on every visit and in co-op. They stand only where you can walk and the camera shows, never within 3 m of a door or where you come in, nor at items or typewriters. Fewer where a small room has no more room. With the Enemy Randomizer they follow its selection, rates and Types per Room; without it they are more of the room's own enemies. Killed ones stay dead, also in your saves |
 | Rearranged Enemies | Off | free-roaming enemies start elsewhere in their room |
 | Enemy Randomizer | Off | enemies become other kinds; bosses stay. Enemies a scene needs keep their kind, some only on the first visit (the Bandersnatches that climb into the palace's outer courtyard change on later visits) |
@@ -469,6 +499,7 @@ Weapon Shortcuts (on, [Weapon shortcuts](#weapon-shortcuts)), then the bindings.
 | First Person HUD | On | the HUD in first person: On (in the HUD Style), Off, or Minimal (the health bar with the counts) |
 | First Person Body | On | your body, arms and legs in first person, without the head (look down to see them). Off: only the weapon while it is up |
 | Mouse Camera Style | Behind Character | Behind Character: the mouse turns you. Free Camera: the mouse orbits the camera, W/A/S/D walk relative to it |
+| Gamepad Camera Style | Behind Character | Modern gamepad controls. Behind Character: the right stick turns you and the camera stays behind you; the left stick walks forward and back and turns you. Free Camera: the right stick orbits the camera, the left stick walks relative to it |
 | Lighting and Fog | Smooth | fades when the room's camera cut changes. Original: changes with each camera cut, as the original |
 | HUD | Auto | a small display in a bottom corner: the equipped weapon's picture with the rounds loaded, the spare ammo for it in your inventory beside it, and a health gauge around it in the condition's colour (Fine green, Caution yellow, then orange, Danger red, Poison purple). Auto: with the over-the-shoulder camera only. On: also with the fixed cameras. Hidden in cutscenes, doors, menus and messages |
 | HUD Position | Follow Shoulder | the side of the camera's shoulder (Left Shoulder: left; fixed cameras: right), or always Left or Right |
@@ -520,6 +551,38 @@ COOP.md, "Settings".
 | Connection | Automatic | or Direct, Server Relay. Automatic: room codes through the co-op server (direct first, then its relay), addresses directly; without a server, as Direct |
 | Co-op Server | US | EU (eu.cvxenhanced.de), US (us.cvxenhanced.de), Custom (then Custom Server: type `host` or `host:port`) or None (Direct Only). Both players need the same server; a change counts from the next session |
 | Host Port, Automatic Port Forwarding | 7140, On | |
+
+## Benchmark and recommended settings
+
+**New installs** (no `recvx.ini` yet): at the very first start the game measures the graphics card for a moment (a
+test pattern drawn off-screen, under a second) and picks Anti-Aliasing, Dithering, Smoother Motion Rate, Adaptive
+Smoother Motion, Dynamic Resolution and HD Textures to suit it and your display: a strong card gets SMAA (and on a
+fast display Display Rate and Deband), a weak one Dynamic Resolution and Adaptive Smoother Motion. They are normal
+settings: change them as you like. An existing install keeps exactly the settings it has, also after updating. When
+RecompLauncher wrote settings before the first start (its settings page), those are kept and only the others are
+picked. `recvx.log` says what was picked (`recommend:` lines).
+
+**Recommended Settings** (SETTINGS > GRAPHICS, PERFORMANCE; old menus: OPTION > ENHANCED SETTINGS > DISPLAY) does
+the same measurement any time at the title screen and lists what it would change; nothing changes until you choose
+APPLY.
+
+**Run Benchmark** (next to it) starts a temporary game at the title and visits ten demanding rooms with their fixed
+cameras, then three over the shoulder, with your current settings: about 3 minutes. Any button (or a tap) cancels it.
+Your saves and settings are not touched: nothing is saved, the game is thrown away afterwards, and the camera it
+switches to is put back. Back at the title it shows the average frame rate, the slowest room, whether the graphics
+card or the processor is the limit and what Recommended Settings would change, and where the report is:
+
+- `benchmark/recvx-benchmark-<date>-<time>.md` in the game's data folder (the folder with `save/`; under
+  RecompLauncher its data folder; on Android `Android/data/de.cvxenhanced.recvx/files/benchmark/`, reachable over a
+  USB cable): the version, system, graphics card, display, every graphics setting, per room the frame times (p50,
+  p95, p99), the game and render threads' and the graphics card's milliseconds, draws and triangles, and the summary;
+- the same as `.csv` (one row per room) for comparing runs.
+
+**COPY REPORT** puts the report on the clipboard; **OPEN FOLDER** (desktop) opens the folder.
+
+**A bug report about performance**: run the benchmark with the settings that run badly, then attach the `.md` file
+(and `recvx.log`) to the issue, or paste the copied report into it. Say what you see (stutter, low frame rate in a
+place) and which device it is.
 
 ## Difficulty select
 
@@ -582,6 +645,66 @@ With **Menu Style** Legacy the old screens stay: MULTIPLAYER -> *Via server* or 
 ADDRESS, **JOIN**); the host then picks **START THE GAME**.
 
 F3 offers the same in a small window, also during a game. Everything else: COOP.md.
+
+### The co-op hub
+
+A 3D lobby where you meet other players and find or start games without passing codes around (HUB.md). Title menu
+-> **MULTIPLAYER** -> **HUB** (the first row; it needs a **Co-op Server**: EU, US or Custom). "Connecting to the
+hub..." (CANCEL stops it), then you walk the Antarctic mansion's hall among the other players of your hall. Nothing
+here touches your saves: you have no items or weapons, nobody can hurt you, and the others are only drawn.
+
+- **The terminal** (the desk with the computer in the corner by the right-hand door, "Create Game" above it), the
+  action button in front of it, or the status button anywhere, or PAUSE -> **HUB**: the **HUB TERMINAL**. **CREATE GAME** (see "Your game in the hub" below), **PUBLIC GAMES** (the games
+  other players list for anyone, a page of 12; choose one to ask its host), **INVITES** (invites and join requests to
+  you, and your own request with CANCEL), **HALLS** ("Hall 2: 30/32"; a full hall cannot be chosen; the hub opens
+  more halls by itself as they fill up; you appear at the entrance), **PLAYERS** (this hall's players: INVITE, MUTE, HIDE), **SETTINGS** (CO-OP,
+  Players Drawn, Name Tags, Muted and hidden players; GAME SETUP and BIORAND as in CREATE GAME).
+- **The lockers** (the left wall, "Change Character" above them): the 3D look picker, as at the title (the Character Model setting): browse and turn
+  the models; confirm puts the look on, cancel keeps yours. The others see it if their game has that look (else Claire).
+- **Another player**: the action button facing them opens their page: INVITE, MUTE, HIDE.
+- **An invite or a join request** opens a question: ACCEPT, DECLINE (chosen first) or MUTE, with the time left; joining
+  asks once more: "Do you really want to join Name#XXXX [1A2B-3C4D]'s lobby?". The part in brackets is longer than the
+  tag and much harder to copy: compare it with the one your friend reads out from their hub SETTINGS ("Your ID").
+  Muted players never ask; hidden ones are also not drawn. Both lists stay on this device (recvx.ini).
+- Names carry a 4-character tag (`Ann#AB12`) that tells two players of one name apart; a player hosting a public game
+  has a gold "Game" mark.
+- The lobby of HOST GAME has **Listing**: Private (the default) or Public (needs a co-op server, no room password).
+
+**Your game in the hub.** HUB TERMINAL -> **CREATE GAME**: **Listing** (Public: listed under PUBLIC GAMES for anyone to
+ask; Private: for the players you invite), **GAME SETUP** and **BIORAND** (the game you host next, as in your lobby's
+Edit Game Setup; it starts as you last set it up; a BioRand game is generated later in your lobby, at START GAME),
+then **CREATE**: your game is open and you stay in the hub, walking around. When a request comes, you get the
+ACCEPT / DECLINE / MUTE question: DECLINE keeps you in the hub and your game listed; ACCEPT takes you to your lobby
+(through the title, without a stop there), which opens with that setup, makes the room on the co-op server and hands it
+to the player, who joins. An invite you send while your game is open works the same way, and the invited player sees
+your game's setup. **CANCEL GAME** on the same page closes your game; leaving the hub closes it too. **OPEN LOBBY** goes
+to your lobby at once (to generate BioRand first, start alone or share the room code). If your lobby cannot host (for
+example "Port 7141 is in use": a co-op server on the same computer uses your co-op port; change Port in Co-op Settings),
+you stay on MULTIPLAYER with the reason: HOST GAME tries again, BACK returns to the hub.
+
+**Joining and inviting.** Ask to join a public game, or invite a player: once the other side accepts, the games pass the
+room code and password to each other (sealed: not even the hub can read them) and you join through the co-op server as
+with a typed code; the JOIN page shows "From the hub" instead of the code. An invite you sent opens your lobby (Private,
+or as your open game is listed) when it is accepted; the guest joins as soon as its room code exists. If the co-op server loses your room meanwhile,
+your game hands the new code over by itself.
+
+- **Requests to your game** come in your lobby as a **REQUESTS** row above START GAME (ACCEPT, DECLINE, MUTE), and during
+  the game as a note at the top with PAUSE > CO-OP > REQUESTS.
+- **Public** games are listed while they have a free place, in the lobby and during the game; a full game, a Private
+  one and one with a room password are never listed. Only games of a compatible build are shown.
+- **Back to the hub**: after a game that came from the hub ends, after CLOSE LOBBY or LEAVE in its lobby, after a failed
+  join (with its reason), and with PAUSE > RETURN TO LOBBY. RETURN TO TITLE leaves the hub for good.
+- **Privacy**: the hub never shows anyone's internet address: only the hub server talks to the players in it, and it
+  passes on no address. Only after you accepted (or your request was accepted) the two games connect through the
+  co-op server as in any co-op game, and then the partner's game knows your address (the hub prompts do not say it
+  again; Hide IP Addresses keeps it off your screen as before). The hub sees what any server sees (your address, your
+  name and tag, your look and position in the hall, who asked whom) and keeps nothing but the operators' bans.
+- **Mute, hide, ban**: **MUTE** a player and their invites and requests never reach you (they get no answer); **HIDE**
+  also stops drawing them. Both are kept on your device (HUB TERMINAL > SETTINGS > Muted and hidden players lists and lifts them).
+  The server's operators can ban a player from the hub or hide their name for everyone.
+- **Which hub**: EU and US are the project's hubs; your game checks their keys, so another server cannot pretend to
+  be them. A Custom co-op server's hub is used as it answers (no such check).
+- **Android**: the same, by touch ([ANDROID.md](ANDROID.md#the-co-op-hub)).
 
 ## HD texture packs
 
@@ -679,16 +802,55 @@ plain request to the project's own update server for the newest version number (
 updates the title line; the game installs only what GitHub lists). Nothing about you or your game
 is sent, nothing is stored apart from a skipped version (`update_skip` in `recvx.ini`).
 
+Started from [RecompLauncher](#recomplauncher), the game never checks for updates or installs one: the
+launcher does. The title and **Check For Updates** say "RecompLauncher keeps this up to date".
+
+**BioRand updates**: the BioRand program (the randomizer's generator, downloaded on first use) is checked only
+when you use BioRand: when GAME SETUP shows Game Type BioRand (NEW GAME, EXTRA > BIORAND, your co-op lobby
+as host), on the old BIORAND screen, and when you start a BioRand game. Then, at most once a day, the game asks
+GitHub in the background whether a newer BioRand is out; nothing waits for it, and no answer (offline, GitHub's
+limit) shows nothing. Only when there is a newer one does the BioRand screen ask: **YES** downloads it (verified,
+as **Check for BioRand Updates** does), **LATER** asks again after the next day's check, **SKIP THIS VERSION**
+until an even newer one is out (`biorand_skip` in `recvx.ini`; the last check's time is `biorand_check_time`).
+A game you start is never held up: an answer that comes later is asked about the next time you open BioRand.
+**Check For Updates** Off turns this off too; RecompLauncher does not update BioRand, so it runs there as well.
+Not on Android, which imports BioRand packs instead.
+
+## RecompLauncher
+
+[RecompLauncher](https://recomplauncher.com) installs and updates the game from the project's GitHub
+releases and starts it with your disc image. Each release carries `recomplauncher.json`, which tells the
+launcher what the game needs: your `.iso` of the US release (it checks the serial, SLUS-20184), the
+program to start (`recvx.exe` on Windows, `recvx` on Linux; on 64-bit Windows and Linux the launcher
+installs the 64-bit build, on arm64 Linux the arm64 one), where the saves are, a few display and camera
+settings for the game's page, and a button that opens the mods folder.
+
+Started from the launcher (it sets `RECOMPLAUNCHER=1`), the game:
+
+- keeps everything it writes in the launcher's data folder for the game (`RECOMPLAUNCHER_DATA`, the
+  `recompdata` folder inside the game's folder): `save/` (settings, saves, the HD texture and voice caches),
+  `mods/` (room mods, HD texture packs in `mods/textures/`, BioRand's pack, imports), the logs
+  (`recvx.log`, `recvx-crash.log`) and the BioRand program it downloads. Nothing is written next to the
+  program, which the launcher replaces with each update. The `mods/` folder that comes with the download
+  (next to the program) is not read there: put mods into the data folder's `mods/` (the launcher's
+  **Open Mods Folder** button). An HD texture pack still in `mods/textures/` next to the program is used
+  while the data folder's `mods/textures/` has none, but move it: the launcher's next update may remove it. `--save-dir` still picks another save folder;
+- never checks for updates and never updates itself;
+- writes `recvx.log` (the launcher passes `--log`), which goes with the launcher's crash report.
+
+The launcher backs up `save/` after each session. Without the launcher nothing changes. The Android app,
+opened from RecompLauncher on Android, only leaves out its update notice.
+
 ## Troubleshooting
 
 | Problem | What to try |
 |---|---|
-| "cannot open game disc image" | check the path; only SLUS-20184 images work |
+| "cannot open game disc image" | check the path; only SLUS-20184 images work (`.iso`, or a `.chd` of version 5 without a parent image; `recvx.log` says why one is refused) |
 | "Cannot reserve game memory" | another program (an overlay or antivirus) takes the game's memory: close it or restart the computer. The log's `scratchpad at ...` line only says the game used another place, which is fine |
 | No file selector (Linux) | install the desktop portal or `zenity`, or pass the image on the command line |
 | Linux: "GLIBC_2.xx not found" | glibc 2.34 or newer needed, or build it yourself (BUILDING.md) |
 | Linux: no window or sound, "cannot open shared object" | install the 32-bit OpenGL, X11/Wayland and audio libraries |
-| Low frame rate | lower Internal Resolution, set a Frame Rate Limit or turn off Smoother Motion; F1 -> Performance |
+| Low frame rate | SETTINGS > GRAPHICS > Recommended Settings; or lower Internal Resolution, turn on Dynamic Resolution or Adaptive Smoother Motion, set a Frame Rate Limit or turn off Smoother Motion; F1 -> Performance. Run Benchmark makes a report to attach to an issue ([Benchmark and recommended settings](#benchmark-and-recommended-settings)) |
 | Too dark | Brightness, Gamma or Fog Intensity |
 | No vibration | turn on OPTION -> VIBRATION with the gamepad connected |
 | Gamepad dead in the second window | Input Devices: Gamepad Only, pick the pad number; check Steam Input |
@@ -700,7 +862,8 @@ is sent, nothing is stored apart from a skipped version (`update_skip` in `recvx
 Every crash writes `recvx-crash.log` into the game's folder: a few KB with the version, the crash
 location and the last messages, IP addresses masked. Attach it to an issue at
 <https://github.com/aikatore/recvx-enhanced-port/issues> and say what you did before. For more
-detail, start with `--log` and attach `recvx.log` too (the whole session, with IP addresses).
+detail, start with `--log` and attach `recvx.log` too (the whole session, with IP addresses). For a slow game, attach
+the benchmark's report ([Benchmark and recommended settings](#benchmark-and-recommended-settings)).
 
 ## Editing recvx.ini
 

@@ -120,21 +120,35 @@ typedef struct Disguise {
     } hp;
 } Disguise;
 static Disguise dg[ACTOR_SLOTS] __attribute__((aligned(64)));
+/* the co-op hub's HUB_MODELS slots (ACTOR_HUB.., actors.h): not in dg (the window has no room left for 8 more of them) but
+   in the spawner's pool, which the hub's room (no enemies) does not use otherwise; made at their first use in that room,
+   gone with the pool at the next room's set-up (actor_pool_reset) */
+static Disguise* hub_dg;
+unsigned char* spawn_pool_alloc(int len, int mis);   /* spawn_glue.c */
+static int hub_of(const Disguise* d) { return hub_dg && d >= hub_dg && d < hub_dg + HUB_MODELS; }
+static Disguise* slot(int who)          /* slot who's Disguise, NULL: a hub slot with none made */
+{
+    if (who >= ACTOR_HUB && who < ACTOR_ALL) return hub_dg ? &hub_dg[who - ACTOR_HUB] : NULL;
+    return who >= 0 && who < ACTOR_SLOTS ? &dg[who] : NULL;
+}
 /* the cast slots' and the double's own hands (actor_cast_hands): a player character's unarmed pieces, as the lobby preview's */
 #define HAND_MDL 4096                   /* one piece's model (the four characters': 2.4..2.8 KB) */
-static struct {
+typedef struct Hands {
     O_WRK obj[2];                       /* right, left: linked to the display actor's hand nodes */
     O_WORK ow[2][4] __attribute__((aligned(16)));
     unsigned char mdl[2][HAND_MDL] __attribute__((aligned(64)));
     int on, tried, chr;                 /* chr: whose pieces (0 Claire, 1 Chris, 2 Steve, 3 Wesker) */
-} ch[ACTOR_SLOTS] __attribute__((aligned(64)));   /* (by slot: the double's and the cast's used) */
+} Hands;
+static Hands ch[ACTOR_SLOTS] __attribute__((aligned(64)));   /* (by slot: the double's and the cast's used) */
+static Hands* hub_ch;                   /* the co-op hub's slots': in the spawner's pool with hub_dg (the window's static
+                                           memory has no room for them) */
+static Hands* hands(int who) { return who >= ACTOR_HUB && who < ACTOR_ALL ? hub_ch ? &hub_ch[who - ACTOR_HUB] : NULL : &ch[who]; }
 /* The model buffers: our player's, the partner's and the double's 1.5 MB each; the cast slots share one buffer, each
    taking what its model needs (no motions: a cast model is always posed from its source), given back when all of them
    are unloaded (the room's end). The enemy variants' and "Enemy Models"' slots take theirs from the spawner's pool
    (spawn_glue.c spawn_pool_alloc: room lifetime, emptied when the next room is set up, actor_pool_reset; their models
    are released with the room's textures before that). All of it inside the PS2 address window (ps2/memory.c). */
 static unsigned char keep_big[ACTOR_VARIANT][KEEP_SIZE] __attribute__((aligned(64)));
-unsigned char* spawn_pool_alloc(int len, int mis);   /* spawn_glue.c */
 #define CAST_MEM (3 << 20)              /* the largest models: imported ones (0.35..1.07 MB without their skin); the cast's own 0.1..0.2 MB */
 static unsigned char cast_mem[CAST_MEM] __attribute__((aligned(64)));
 static int cast_used;
@@ -142,10 +156,10 @@ static int cast_used;
 /* d->keep holds `need` bytes (a cast slot: a piece of cast_mem, kept for the slot's reloads) */
 static int keep_fit(Disguise* d, int need)
 {
-    if (d < &dg[ACTOR_VARIANT]) return need <= KEEP_SIZE;
+    if (d < &dg[ACTOR_VARIANT] && !hub_of(d)) return need <= KEEP_SIZE;
     if (d->keep && need <= d->keep_cap) return 1;
     need = (need + 63) & ~63;
-    if (d < &dg[ACTOR_CAST]) {   /* (a variant's, an enemy model's: the spawn pool) */
+    if (d < &dg[ACTOR_CAST] || hub_of(d)) {   /* (a variant's, an enemy model's, the co-op hub's: the spawn pool) */
         unsigned char* p = need <= KEEP_SIZE ? spawn_pool_alloc(need, 0) : NULL;
         if (!p) return 0;
         d->keep = p;
@@ -172,9 +186,9 @@ static unsigned char room[12 << 20] __attribute__((aligned(64)));   /* the game'
 int actor_on;                           /* a display actor is shown (game.c hooks) */
 static int dbl_tick;                    /* actor_double_tick is posing the double (its hands go to the model's); 2: a second
                                            double of the tick, which takes the ponytail as the first one swung it */
-static BH_PWORK* posed_src[ACTOR_SLOTS];   /* the double's and the cast's slots: the source their current pose was taken from this tick */
+static BH_PWORK* posed_src[ACTOR_ALL];   /* the double's and the cast's slots: the source their current pose was taken from this tick */
 #define dbl_posed posed_src[ACTOR_DOUBLE]
-static unsigned int posed_t[ACTOR_SLOTS];   /* the cast's: the tick (actor_ticks) of that pose */
+static unsigned int posed_t[ACTOR_ALL];   /* the cast's: the tick (actor_ticks) of that pose */
 static unsigned int actor_ticks;        /* game ticks (actor_hands_back) */
 /* the test aids' variables, read once (each posed actor read ~9 of them every draw) */
 enum { TE_FEET, TE_POSE, TE_BLINK, TE_JAW, TE_RIG, TE_GRIP, TE_CAST, TE_N };
@@ -617,7 +631,7 @@ static void retarget(Disguise* d, BH_PWORK* src, const Rig* sr)
                      fs - dm[13], ft - dm[13], dm[13], hs, ht, rs, rt, shift);
         }
     }
-    if (actor_retarget && cast_reach && !d->skin && (d == &dg[ACTOR_DOUBLE] || d >= &dg[ACTOR_CAST]) && tr->map[7] >= 0 && tr->map[11] >= 0
+    if (actor_retarget && cast_reach && !d->skin && (d == &dg[ACTOR_DOUBLE] || (d >= &dg[ACTOR_CAST] && d < &dg[ACTOR_HUB])) && tr->map[7] >= 0 && tr->map[11] >= 0
         && sr->map[7] >= 0 && sr->map[11] >= 0) {
         /* A cutscene record (the double, the cast): each hand where the record has it from between its shoulders, in
            proportion to the model's reach (from there to the wrist in the rest pose), by a two-bone IK on the model's own
@@ -797,8 +811,11 @@ static void unload(Disguise* d)
         bhGarbageTexture(NULL, 0);
     }
     d->tex_n = d->tex_gone = d->posed = d->skin_due = d->face = d->lip = d->lip_max = d->hp.on = 0;
-    ch[d - dg].on = ch[d - dg].tried = 0;   /* (their textures: in d->tex) */
-    posed_src[d - dg] = NULL;
+    if (!hub_of(d)) posed_src[d - dg] = NULL;   /* (the co-op hub's slots have none) */
+    {
+        Hands* h = hands(hub_of(d) ? ACTOR_HUB + (int)(d - hub_dg) : (int)(d - dg));
+        if (h) h->on = h->tried = 0;   /* (their textures: in d->tex) */
+    }
     d->model = -1;
     memset(&d->w, 0, sizeof(d->w));
     d->rig.ok = 0;
@@ -1161,7 +1178,7 @@ static int load_room_model(Disguise* d, const ActorModel* am, const char* path)
 
     if (!find_in(am, path, &a)) return 0;
     mofs = (int)((uintptr_t)a.mdl & 63);   /* keep the data's alignment */
-    if (d >= &dg[ACTOR_ENEMY]) a.mtn = NULL, a.nlen = 0;   /* (posed from its source only) */
+    if (d >= &dg[ACTOR_ENEMY] || hub_of(d)) a.mtn = NULL, a.nlen = 0;   /* (posed from its source only) */
     if (a.mtn) nofs = ((mofs + a.mlen + 63) & ~63) + (int)((uintptr_t)a.mtn & 63);
     if (!keep_fit(d, mofs + a.mlen) || !keep_fit(d, nofs + a.nlen)) { host_log("actor: %s does not fit\n", am->name); return 0; }
 
@@ -1399,7 +1416,7 @@ static void imp_face(Disguise* d, const BH_PWORK* src, int step)
     }
     if (d->blink >= 0) shut = tab[d->blink] / 2.0f;
     if (test_env(TE_BLINK)) shut = (float)atof(test_env(TE_BLINK));   /* test aid: the lids held (0 open, 0.5 half, 1 closed) */
-    if (src && src->mskp && src->exp1 && (d == &dg[ACTOR_DOUBLE] || d >= &dg[ACTOR_CAST])) {   /* (the double, the cast) */
+    if (src && src->mskp && src->exp1 && (d == &dg[ACTOR_DOUBLE] || (d >= &dg[ACTOR_CAST] && d < &dg[ACTOR_HUB]))) {   /* (the double, the cast) */
         const PARAM_WORK* sp = &((const MASK_WORK*)src->exp1)->param;
         float lid = fmaxf(sp->muscle[8], sp->muscle[9]);   /* the record's eyelids (face_step: 0 open .. 0.87 shut) in place of our
                                                                blinks: it blinks and closes its eyes when the record does */
@@ -1508,8 +1525,10 @@ static void imp_skin(Disguise* d)
 int actor_import_mem(const void* p)
 {
     const unsigned char* q = p;
-    for (int i = 0; i < ACTOR_SLOTS; i++)
-        if (dg[i].skin && q >= dg[i].keep && q < dg[i].keep + (i < ACTOR_VARIANT ? KEEP_SIZE : dg[i].keep_cap)) return 1;
+    for (int i = 0; i < ACTOR_ALL; i++) {   /* (the co-op hub's slots too) */
+        const Disguise* d = slot(i);
+        if (d && d->skin && q >= d->keep && q < d->keep + (i < ACTOR_VARIANT ? KEEP_SIZE : d->keep_cap)) return 1;
+    }
     return 0;
 }
 
@@ -1947,7 +1966,14 @@ float actor_cam_scale(void)
 /* ---------------------------------------------------------------- interface */
 int actor_set(int who, int idx)
 {
-    Disguise* d = &dg[who];
+    Disguise* d;
+    if (who >= ACTOR_HUB && !hub_dg && idx >= 0) {   /* the co-op hub's first model in its room: its slots made in the pool */
+        if (!(hub_dg = (Disguise*)spawn_pool_alloc((int)sizeof(Disguise) * HUB_MODELS, 0))) return 0;
+        memset(hub_dg, 0, sizeof(Disguise) * HUB_MODELS);
+        if ((hub_ch = (Hands*)spawn_pool_alloc((int)sizeof(Hands) * HUB_MODELS, 0))) memset(hub_ch, 0, sizeof(Hands) * HUB_MODELS);   /* (none: no hands) */
+        for (int i = 0; i < HUB_MODELS; i++) hub_dg[i].model = hub_dg[i].fail = -1;
+    }
+    if (!(d = slot(who))) return 0;
     if (idx == d->model) return idx >= 0;
     if (idx >= 0 && idx == d->fail) return 0;
     unload(d);
@@ -1964,12 +1990,12 @@ int actor_set(int who, int idx)
     d->model = idx;
     d->fail = -1;
     actor_on = 1;
-    if ((d == &dg[ACTOR_DOUBLE] && g_appear_face) || d >= &dg[ACTOR_CAST]) face_init(d, idx);   /* the cast: always (a model with a face mask) */
+    if ((d == &dg[ACTOR_DOUBLE] && g_appear_face) || (d >= &dg[ACTOR_CAST] && d < &dg[ACTOR_HUB])) face_init(d, idx);   /* the cast: always (a model with a face mask) */
     return 1;
 }
 
 int actor_shown(int who) { return dg[who].model >= 0; }
-int actor_shown_model(int who) { return dg[who].model; }   /* (the --dev cutscene log) */
+int actor_shown_model(int who) { const Disguise* d = slot(who); return d ? d->model : -1; }   /* (the --dev cutscene log; the co-op hub's cache) */
 int actor_rigged(int who) { return dg[who].model >= 0 && dg[who].rig.ok; }
 int actor_mapped(int who) { return dg[who].model >= 0 && dg[who].posed && dg[who].mapped; }
 
@@ -1981,6 +2007,9 @@ void actor_pool_reset(void)
         dg[i].keep = NULL;
         dg[i].keep_cap = 0;
     }
+    for (i = 0; hub_dg && i < HUB_MODELS; i++) unload(&hub_dg[i]);   /* the co-op hub's slots: they and their models are the pool's */
+    hub_dg = NULL;
+    hub_ch = NULL;
 }
 
 /* pose slot `who` from `src` (after its bhSetMotion and bhCalcModel), in its gender-matched pose
@@ -2004,7 +2033,7 @@ void actor_weapon_hands(int who, O_WRK* wpn, int n)
    hands. Posed again before the game computes the source again (a message up or the game paused: bhControlEnemy does
    not move the enemies, actor_double_tick still poses them), the pose read our own hands back as the source's: the
    model's hands turned by the rig's offset once more every tick, spinning until the message closed. Put back first. */
-static struct { const BH_PWORK* src; int node[2]; float was[2][16], put[2][16]; } lent[ACTOR_SLOTS];
+static struct { const BH_PWORK* src; int node[2]; float was[2][16], put[2][16]; } lent[ACTOR_ALL];
 
 static void lent_back(int who, BH_PWORK* src)
 {
@@ -2019,10 +2048,10 @@ static void lent_back(int who, BH_PWORK* src)
 
 void actor_pose(int who, BH_PWORK* src)
 {
-    Disguise* d = &dg[who];
-    ML_WORK* m = d->w.mlwP;
+    Disguise* d = slot(who);
+    ML_WORK* m = d ? d->w.mlwP : NULL;
     BH_PWORK* drv;
-    if (!src->mlwP || !src->mlwP->objP || !src->mlwP->owP || !src->mtx) return;
+    if (!d || !src->mlwP || !src->mlwP->objP || !src->mlwP->owP || !src->mtx) return;
     if (who < 2) hands_save(who, src);
     else if (dbl_tick) lent_back(who, src);   /* (the posing that moves them) */
     if (who < 2 && !redraw) sh[who].drv = shadow(who, src);
@@ -2138,10 +2167,27 @@ void actor_pose(int who, BH_PWORK* src)
     }
 }
 
+static void cast_hands_draw(int who, const BH_PWORK* ep);
+/* slot who's head part (Claire's ponytail, Wesker's sunglasses) as its last pose put it, NULL none (hub_ghost.c swings a
+   ghost's ponytail itself: the slot is shared by the ghosts wearing its model, head_pose's swing is one head's) */
+O_WRK* actor_head_part(int who)
+{
+    Disguise* d = slot(who);
+    return d && d->model >= 0 && d->hp.on && d->mapped ? &d->hp.obj[2] : NULL;
+}
+
 void actor_draw(int who)
 {
-    if (dg[who].model >= 0 && dg[who].posed) { skin_now(&dg[who]); bhPutModel(&dg[who].w); head_draw(&dg[who]); }
+    Disguise* d = slot(who);
+    if (d && d->model >= 0 && d->posed) {
+        skin_now(d);
+        bhPutModel(&d->w);
+        head_draw(d);
+        if (hub_of(d)) cast_hands_draw(who, NULL);   /* (a ghost's unarmed hands: actor_cast_hands) */
+    }
 }
+
+static void hands_audit(int who, const BH_PWORK* ep);
 
 /* game.c bhAllDrawModel, in place of bhPutModel(plp): 1 = drawn */
 int actor_put_player(void)
@@ -2156,6 +2202,7 @@ int actor_put_player(void)
     skin_now(&dg[0]);
     bhPutModel(&dg[0].w);   /* (first person: drawn without its head, variant_glue.c pc_zombie_head) */
     if (!actor_fp_nohead) head_draw(&dg[0]);
+    hands_audit(0, plp);
     return 1;
 }
 
@@ -2167,6 +2214,7 @@ void cast_tick(void);
 void cast_show(void);
 void pc_voice_tick(void);               /* cast_glue.c: an enemy model's sounds in place of a line, each at its time */
 void cast_double_parts(BH_PWORK* ep, int pid);
+void cast_player_hands(void);
 static void cast_hands_draw(int who, const BH_PWORK* ep);
 static void ghost(int who, BH_PWORK* ep);
 int actor_put_enemy(BH_PWORK* ep)
@@ -2185,6 +2233,7 @@ int actor_put_enemy(BH_PWORK* ep)
     bhPutModel(&dg[ACTOR_DOUBLE].w);
     head_draw(&dg[ACTOR_DOUBLE]);
     cast_hands_draw(ACTOR_DOUBLE, ep);
+    hands_audit(ACTOR_DOUBLE, ep);
     ghost(ACTOR_DOUBLE, ep);
     return 1;
 }
@@ -2371,6 +2420,7 @@ void actor_double_tick(void)
     cast_show();   /* (the pieces and head parts hidden last tick) */
     pc_voice_tick();
     if (cast_n) cast_tick();   /* the cutscene cast, the same way */
+    cast_player_hands();   /* (the room's hand pieces on the player drawn as an imported look) */
     if (d->model < 0 || !d->rig.ok) return;
     for (i = 0; i < (int)sys->ewk_n && i < PC_ENE_SLOTS; i++) {
         BH_PWORK* ep = &ene[i];
@@ -2444,6 +2494,7 @@ int actor_put_as(int who, BH_PWORK* ep)
     bhPutModel(&d->w);
     head_draw(d);
     cast_hands_draw(who, ep);
+    hands_audit(who, ep);
     ghost(who, ep);
     return 1;
 }
@@ -2512,10 +2563,12 @@ void actor_doubles(int idx)
 void actor_textures_released(void)
 {
     int i;
-    for (i = 0; i < ACTOR_SLOTS; i++) {
-        dg[i].tex_gone = 1;
-        unload(&dg[i]);
-        dg[i].fail = -1;
+    for (i = 0; i < ACTOR_ALL; i++) {   /* (the co-op hub's slots too) */
+        Disguise* d = slot(i);
+        if (!d) continue;
+        d->tex_gone = 1;
+        unload(d);
+        d->fail = -1;
     }
     cast_mem_reset();
     actor_on = 0;
@@ -2537,6 +2590,35 @@ __attribute__((constructor)) static void actor_init(void)
 
 /* the display actor's work (its model, node matrices after actor_pose), NULL when none is shown */
 BH_PWORK* actor_work(int who) { return who >= 0 && who < ACTOR_SLOTS && dg[who].model >= 0 ? &dg[who].w : NULL; }
+
+/* the triangles a model's strips draw (chunks 64..75: per strip its length - 2), every node counted (the co-op hub's
+   budget, hub_ghost.c; a cost, not exact: hidden nodes count too) */
+int actor_model_tris(const ML_WORK* m)
+{
+    int n = 0;
+    for (unsigned o = 0; m && m->objP && o < m->obj_num && o < 256; o++) {
+        const NJS_CNK_MODEL* md = m->objP[o].model;
+        const unsigned char* p = md && md->plist ? (const unsigned char*)md->plist : NULL;
+        for (int guard = 0; p && *p != 255 && guard < 4096; guard++) {
+            int t = *p, size = *(const unsigned short*)(p + 2);
+            if (t < 8) { p += 2; continue; }
+            if (t < 16) { p += 4; continue; }
+            if (t >= 64 && t < 76) {
+                const unsigned char* q = p + 6;
+                int ns = *(const unsigned short*)(p + 4) & 0x3FFF, user = *(const unsigned short*)(p + 4) >> 14;
+                int uv = t == 65 || t == 66 || t == 68 || t == 69 || t == 71 || t == 72 || t == 74 || t == 75;   /* (UVN / UVH and their kinds) */
+                for (int s = 0; s < ns && q < p + 4 + 2 * size; s++) {
+                    int cnt = abs(*(const short*)q);
+                    if (cnt > 2) n += cnt - 2;
+                    q += 2 + cnt * (2 + (uv ? 4 : 0)) + (cnt > 2 ? (cnt - 2) * 2 * user : 0);
+                }
+            }
+            p += 4 + 2 * size;
+        }
+    }
+    return n;
+}
+int actor_tris(int who) { const Disguise* d = slot(who); return d && d->model >= 0 ? actor_model_tris(d->w.mlwP) : 0; }
 
 /* node n of w's model has a mesh of its own: geometry, or skinned vertices (npSkinConvert's records
    in node order: flg, mesh mno, with flg 2 the mesh's vertex table; flg 1: vertices bound to the node) */
@@ -2576,35 +2658,37 @@ int actor_own_hand(int who, int side, int* node)
    Claire's; weapon file c * 30 + 20, as the lobby preview and the game unarmed), linked to its hand nodes; drawn on
    each hand of the model without a mesh of its own while no piece of the script's is shown on that hand
    (cast_hands_draw): cast_glue.c hands_hide hides the record's one-node pieces where they are another character's.
-   Loaded once per model (two textures: Steve's and Wesker's 17 KB each, Chris's 65 KB, Claire's 128 KB). */
+   Loaded once per model (two textures: Steve's and Wesker's 17 KB each, Chris's 65 KB, Claire's 128 KB). The co-op hub's
+   slots get them too (hub_ghost.c: a ghost wearing a player file or a cast model; drawn with the slot, actor_draw). */
 int actor_cast_hands_chr(int who) { return who >= 0 && who < ACTOR_SLOTS && ch[who].on ? ch[who].chr : -1; }
 
 void actor_cast_hands(int who)
 {
-    Disguise* d = &dg[who];
+    Disguise* d = slot(who);
+    Hands* h = d ? hands(who) : NULL;
     unsigned char* p = pack;
     const unsigned char* end = pack + sizeof(pack);
     int side, c, n, need = 0;
-    if ((who < ACTOR_ENEMY && who != ACTOR_DOUBLE) || who >= ACTOR_SLOTS || d->model < 0 || !d->rig.ok || d->skin || ch[who].tried) return;
-    ch[who].tried = 1;
+    if ((who < ACTOR_ENEMY && who != ACTOR_DOUBLE) || !h || d->model < 0 || !d->rig.ok || d->skin || h->tried) return;
+    h->tried = 1;
     for (side = 0; side < 2; side++) need |= (n = d->rig.map[side ? 13 : 9]) >= 0 && !node_has_mesh(&d->w, n);
     if (!need) return;   /* (hands of its own: a zombie, a creature) */
     n = d->model - ACTOR_PART;
     c = d->model >= ACTOR_PART ? n & 3 : appear_voice(COOP_CHR_ACTOR + d->model);   /* (part file 14: Claire's, 16: the Dreamcast Steve's) */
     if (c < 0 || c > 3 || !read_file(sys->sys_partid, c * 30 + 20)) { host_log("actor: slot %d: no hands (character %d)\n", who, c); return; }
     for (side = 0; side < 2; side++) {   /* (the file as bhReadWeaponData reads it: per hand its model, then its texture block) */
-        O_WRK* op = &ch[who].obj[side];
+        O_WRK* op = &h->obj[side];
         ML_WORK* m = &op->mdl[0];
         unsigned int msz = (unsigned)(end - p) >= 8 ? rd32(p) : 0, t;
         if (!msz || msz > HAND_MDL || msz > (unsigned)(end - p) - 8) return;
         memset(op, 0, sizeof(*op));
-        memcpy(ch[who].mdl[side], p + 4, msz);
+        memcpy(h->mdl[side], p + 4, msz);
         p += 4 + msz;
         t = rd32(p);
         p += 4;
         if (t & 0x80000000) { p = pack + ((p - pack + 63) & ~63); t &= ~0x80000000u; }
         if (t > (unsigned)(end - p)) return;
-        bhMlbBinRealize(ch[who].mdl[side], m);
+        bhMlbBinRealize(h->mdl[side], m);
         if (!m->objP || m->obj_num > 4 || !m->texP || !t || d->tex_n >= (int)(sizeof(d->tex) / sizeof(d->tex[0])) || !tex_room("hands", 1)) {
             host_log("actor: slot %d: hands of character %d not loaded\n", who, c);
             return;
@@ -2613,7 +2697,7 @@ void actor_cast_hands(int who)
         m->flg |= 0x200;
         d->tex[d->tex_n++] = m->texP;
         p += t;
-        m->owP = ch[who].ow[side];
+        m->owP = h->ow[side];
         memset(m->owP, 0, sizeof(ch[0].ow[0]));
         op->mlwP = m;
         op->flg = 0x81;   /* (as bhSetWeapon: linked) */
@@ -2622,8 +2706,8 @@ void actor_cast_hands(int who)
         op->lkwkp = (unsigned char*)&d->w;
         op->lkono = d->rig.map[side ? 13 : 9];
     }
-    ch[who].on = 1;
-    ch[who].chr = c;
+    h->on = 1;
+    h->chr = c;
     host_log("actor: slot %d: the unarmed hands of character %d\n", who, c);
 }
 
@@ -2638,14 +2722,56 @@ static int piece_drawn(const O_WRK* w)
            || cam.ncut == w->hide[2] || cam.ncut == w->hide[3];
 }
 
-/* actor_put_as, actor_put_enemy: slot who's own hands where its model has none and record ep shows no piece on that hand */
+/* Test aid RECVX_HANDS_CHECK=1 (pc/tools/hands_check.sh): at each draw of slot who's model in ep's place (the player, the
+   cutscene double, a cast record), a hand piece of ep's the game draws in the same frame (bhDrawObjItm draws the objects
+   before the enemies and the player, with the same state) on a hand the model has of its own: the original character's
+   hand beside the model's. The weapon file's pieces (objects 0, 1: the hand with the gun as its child) by their hand
+   node; the room's pieces of one node (the hand alone) and of more whose root is the hand (cast.c cast_piece_hide: the
+   prop below it); a piece whose hand and prop are one mesh is kept by design (hands_hide).
+   Logged once per room, slot and object, with the running count of such draws. */
+int room_file_now(void);                /* enemyopt_glue.c */
+int piece_hide(int own, const ML_WORK* m);   /* cast_glue.c */
+static void hands_audit(int who, const BH_PWORK* ep)
+{
+    static int on = -1, total, room = -1;
+    static unsigned char seen[ACTOR_SLOTS][4], checked[ACTOR_SLOTS];
+    int side, node, o, n, linked = 0;
+    if (on < 0) on = getenv("RECVX_HANDS_CHECK") != NULL;
+    if (!on || !sys->obwp || !rom) return;
+    if (room != room_file_now()) { room = room_file_now(); memset(seen, 0, sizeof(seen)); memset(checked, 0, sizeof(checked)); }
+    n = (sys->cb_flg & 0x40000000) ? 4 : rom->obj_n < 32 ? (int)rom->obj_n : 32;   /* (objitm.c bhControlObjItm's draw lists) */
+    for (side = 0; side < 2; side++) {
+        if (actor_own_hand(who, side, &node) != 1) continue;
+        for (o = 0; o < n; o++) {
+            const O_WRK* w = &sys->obwp[o];
+            if ((w->flg & 0x81) != 0x81 || w->lkwkp != (const unsigned char*)ep || w->lkono != node || !w->mlwP || !w->mlwP->objP) continue;
+            if ((w->id >= 1210 && !(sys->pt_flg & 0x1)) || (o >= 4 && !piece_hide(1, w->mlwP))) continue;   /* (bhDrawObject: not
+                drawn; a prop in the hand's mesh) */
+            linked++;
+            if (!piece_drawn(w)) continue;
+            total++;
+            if (seen[who][o >> 3] & (1 << (o & 7))) continue;
+            seen[who][o >> 3] |= (unsigned char)(1 << (o & 7));
+            host_log("hands: room %04d frame %d: slot %d (model %d) drawn with the original's hand piece over its own: object %d (id %d, %d nodes) "
+                     "on source node %d (%d such draws)\n", room, (int)gs_frame_count(), who, dg[who].model, o, w->id, (int)w->mlwP->obj_num, node, total);
+        }
+    }
+    if (linked && !checked[who]) {   /* (what was looked at: the check's runs need some) */
+        checked[who] = 1;
+        host_log("hands: room %04d frame %d: slot %d (model %d) checked: %d hand pieces on its hands\n", room, (int)gs_frame_count(), who, dg[who].model, linked);
+    }
+}
+
+/* actor_put_as, actor_put_enemy: slot who's own hands where its model has none and record ep shows no piece on that hand
+   (ep NULL: a co-op hub ghost, which has no pieces) */
 static void cast_hands_draw(int who, const BH_PWORK* ep)
 {
-    Disguise* d = &dg[who];
-    int side, o, n = !rom ? 0 : rom->obj_n < 4 ? 4 : rom->obj_n < 32 ? (int)rom->obj_n : 32;
-    if (!ch[who].on || !d->mapped) return;
+    Disguise* d = slot(who);
+    Hands* h = d ? hands(who) : NULL;
+    int side, o, n = !rom || !ep ? 0 : rom->obj_n < 4 ? 4 : rom->obj_n < 32 ? (int)rom->obj_n : 32;
+    if (!h || !h->on || !d->mapped) return;
     for (side = 0; side < 2; side++) {
-        O_WRK* op = &ch[who].obj[side];
+        O_WRK* op = &h->obj[side];
         int src = d->src_hand[side];
         if (op->lkono < 0 || node_has_mesh(&d->w, op->lkono)) continue;
         for (o = 0; o < n && src >= 0; o++) {   /* (this room's objects: cast_glue.c room_objects) */
@@ -2781,10 +2907,10 @@ int actor_player_look(void) { return (dg[0].model >= 0 && dg[0].posed) || sh[0].
 
 int actor_head(int who, float* out)
 {
-    Disguise* d = &dg[who];
-    ML_WORK* m = d->w.mlwP;
-    int i, k = d->rig.ok ? d->rig.map[5] : -1;
-    if (d->model < 0 || !d->posed || !m || !m->owP || m->obj_num <= 0) return 0;
+    Disguise* d = slot(who);
+    ML_WORK* m = d ? d->w.mlwP : NULL;
+    int i, k = d && d->rig.ok ? d->rig.map[5] : -1;
+    if (!d || d->model < 0 || !d->posed || !m || !m->owP || m->obj_num <= 0) return 0;
     if (k < 0 || k >= (int)m->obj_num)   /* no head found: the node farthest above (y up) its position */
         for (i = k = 0; i < (int)m->obj_num; i++)
             if (m->owP[i].mtx[13] > m->owP[k].mtx[13]) k = i;

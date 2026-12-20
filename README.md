@@ -19,13 +19,13 @@
 
 - **RECVX Builder (`MakeRecvxApp.command`):** Native Swift macOS app builder that checks dependencies, compiles the port without Xcode, bundles cover-art icons, strips binary size (`-Osize`, `strip -rSTx`), and packages **`Resident Evil Code - Veronica X.app`** in `/Applications` (with the ISO bundled inside by default so you can delete the original `.iso`).
 - **macOS display & input polish:** Retina-aware scaling, auto-hiding cursor, `F11` native fullscreen, original PS2 defaults for non-graphics enhancements, and OTS aim snap when Aim Assist is enabled.
-- **Graphics & cameras:** Widescreen support, up to `8×` internal resolution, anti-aliasing, MetalFX Spatial Upscaling & EDR HDR, Smoother Motion frame interpolation, optional HUD, PCSX2 HD texture packs, and three camera modes (Fixed, Over Shoulder, First Person).
-- **Randomizers & online co-op:** Quick knife, weapon shortcuts, door-skip options, built-in BioRand seed generator with spoiler log, enemy/cast randomizers, and two-player co-op over LAN or internet room codes.
+- **Graphics & cameras:** Widescreen support, up to `8×` internal resolution, anti-aliasing, MetalFX Spatial Upscaling & EDR HDR, Smoother Motion (with 60 FPS / Adaptive rates), faster alpha-tested strip rendering, Benchmark & Recommended Settings, optional HUD, PCSX2 HD texture packs, and three camera modes (Fixed, Over Shoulder, First Person).
+- **Randomizers & online co-op:** Quick knife, weapon shortcuts, door-skip options, built-in BioRand seed generator with full-name spoiler log and Door Map, enemy/cast randomizers, Co-op Hub 3D lobby (`MULTIPLAYER > HUB`), and two-player co-op over LAN or internet room codes.
 - **Asset imports:** Optional character, voice, and language imports from your own copies of *Resident Evil Outbreak File #2*, *Umbrella Chronicles*, *Darkside Chronicles*, and *Code: Veronica* (Dreamcast).
 
 ## Supported ISO
 
-Provide your own legally dumped PS2 disc image of *Resident Evil Code: Veronica X*, US release (**SLUS-20184**), as an `.iso` file. No game data is included.
+Provide your own legally dumped PS2 disc image of *Resident Evil Code: Veronica X*, US release (**SLUS-20184**), as an `.iso` or `.chd` file. No game data is included.
 
 ## Install
 
@@ -59,9 +59,10 @@ strip -rSTx build/pc/recvx
 
 ## Documentation
 
-- [User Guide](docs/USER_GUIDE.md) — settings, controls, saves, cheats, HD texture packs, troubleshooting
+- [User Guide](docs/USER_GUIDE.md) — settings, controls, saves, cheats, HD texture packs, benchmark, troubleshooting
 - [Menus](docs/MENUS.md) — settings, game setup, pause menu
 - [Co-op](docs/COOP.md) — hosting, joining, shared loot, trading
+- [Co-op Hub](docs/HUB.md) — public 3D lobby to meet players and list or join games
 - [Third Person](docs/THIRDPERSON.md) — Over Shoulder and First Person cameras
 - [Modding & BioRand](docs/modding/README.md) — custom rooms and randomizer packs
 - [Developer Architecture](docs/ARCHITECTURE.md)

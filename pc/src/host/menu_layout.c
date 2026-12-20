@@ -64,6 +64,7 @@ const MenuRow menu_rows[] = {
     { MC_GAMEPLAY, "SAVES", ML_SET, "Save System" },
     { MC_GAMEPLAY, NULL, ML_SHORTCUT, "Import Memory Card Saves", MC_IMPORT_SAVES,
       .help = "Copy memory card saves to separate files. Shortcut: EXTRA > IMPORT > MEMORY CARD SAVES." },
+    { MC_GAMEPLAY, "DISC IMAGE", ML_SET, "Convert Disc Image to ISO" },   /* (a CHD only: glue/chd_menu.c) */
     { MC_GAMEPLAY, "STARTUP AND UNLOCKS", ML_SET, "Skip Intro" },
     { MC_GAMEPLAY, NULL, ML_SET, "Check For Updates", .label = "Check for Game Updates" },
     { MC_GAMEPLAY, NULL, ML_SET, "Battle Game Unlocked", .label = "Unlock Battle Game" },
@@ -125,6 +126,7 @@ const MenuRow menu_rows[] = {
     { MC_CONTROLS, NULL, ML_SET, "Invert Mouse Y",
       .help = "Moving the mouse forward looks down." },
     { MC_CONTROLS, "CONTROLLER", ML_SET, "Gamepad Controls", .label = "Third-person Controller Layout" },
+    { MC_CONTROLS, NULL, ML_SET, "Gamepad Camera Style" },
     { MC_CONTROLS, NULL, ML_SET, "Horizontal Camera Speed" },
     { MC_CONTROLS, NULL, ML_SET, "Vertical Camera Speed",
       .help = "How fast the right stick moves the camera up and down." },
@@ -173,6 +175,7 @@ const MenuRow menu_rows[] = {
     { MC_GRAPHICS, NULL, ML_PRESET, NULL, 0, "Preset",
       .help = "Original Look: 4:3, the original resolution and motion, no smoothing. Enhanced: the port's defaults. Changing a row below makes it Custom." },
     { MC_GRAPHICS, "QUALITY", ML_SET, "Internal Resolution" },
+    { MC_GRAPHICS, NULL, ML_SET, "Dynamic Resolution" },
     { MC_GRAPHICS, NULL, ML_SET, "Anti-Aliasing" },
     { MC_GRAPHICS, NULL, ML_SET, "Anisotropic Filtering" },
     { MC_GRAPHICS, NULL, ML_SET, "Dithering", .label = "Banding Reduction", .names = N("Off", "Dithering", "Deband") },
@@ -180,6 +183,7 @@ const MenuRow menu_rows[] = {
     { MC_GRAPHICS, NULL, ML_SET, "Fog Light Glow" },
     { MC_GRAPHICS, NULL, ML_SET, "Flashlight Beam in Fog" },
     { MC_GRAPHICS, NULL, ML_SET, "Fog Intensity" },
+    { MC_GRAPHICS, NULL, ML_SET, "Item Glint" },
     { MC_GRAPHICS, "LIGHTING AND POST-PROCESSING", ML_SET, "Lighting" },
     { MC_GRAPHICS, NULL, ML_SET, "Per-Pixel Lighting" },
     { MC_GRAPHICS, NULL, ML_SET, "Light Falloff" },
@@ -192,11 +196,15 @@ const MenuRow menu_rows[] = {
     { MC_GRAPHICS, NULL, ML_SET, "Bloom" },
     { MC_GRAPHICS, NULL, ML_SET, "Colour Grading" },
     { MC_GRAPHICS, "MOTION", ML_SET, "Smoother Motion" },
+    { MC_GRAPHICS, NULL, ML_SET, "Smoother Motion Rate" },
+    { MC_GRAPHICS, NULL, ML_SET, "Adaptive Smoother Motion" },
     { MC_GRAPHICS, NULL, ML_SET, "Smooth Menus", .label = "Smooth Menu Motion" },
     { MC_GRAPHICS, NULL, ML_SET, "Motion Trails" },
     { MC_GRAPHICS, "TEXTURE PACK", ML_SET, "HD Textures" },
     { MC_GRAPHICS, NULL, ML_SET, "HD Font" },
     { MC_GRAPHICS, NULL, ML_SET, "HD Menus" },
+    { MC_GRAPHICS, "PERFORMANCE", ML_SET, "Recommended Settings" },   /* (screens at the title menu: glue/bench_glue.c) */
+    { MC_GRAPHICS, NULL, ML_SET, "Run Benchmark" },
     { MC_GRAPHICS, NULL, ML_PAGE, NULL, MC_GRAPHICS_ADV, "Advanced", .help = "Renderer options." },
     { MC_GRAPHICS_ADV, NULL, ML_SET, "Hardware 3D Rendering" },
     { MC_GRAPHICS_ADV, NULL, ML_SET, "Texture Caching" },
@@ -407,7 +415,7 @@ const int menu_rows_n = (int)(sizeof(menu_rows) / sizeof(menu_rows[0]));
 const MenuPreset menu_preset[] = {
     { "Aspect Ratio", 0 }, { "Internal Resolution", 1 }, { "Anti-Aliasing", 0 }, { "Dithering", 0 }, { "Fog Intensity", 100 },
     { "Smoother Motion", 0 }, { "Motion Trails", 1 }, { "Cutscene Bars", 0 }, { "Camera Vignette", 0 }, { "Screen Effects", 0 },
-    { "Lighting and Fog", 0 },
+    { "Lighting and Fog", 0 }, { "Item Glint", 0 },
 };
 const int menu_preset_n = (int)(sizeof(menu_preset) / sizeof(menu_preset[0]));
 

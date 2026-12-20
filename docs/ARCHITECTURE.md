@@ -1,7 +1,7 @@
 # Architecture
 
 How the PC port is put together. For building see [BUILDING.md](BUILDING.md); for the
-feature-specific internals see [COOP.md](COOP.md), [SERVER.md](SERVER.md),
+feature-specific internals see [COOP.md](COOP.md), [SERVER.md](SERVER.md), [HUB.md](HUB.md) (the co-op hub's specification),
 [ACTORS.md](ACTORS.md), [ENEMIES.md](ENEMIES.md), [THIRDPERSON.md](THIRDPERSON.md) and
 [modding/](modding/README.md).
 
@@ -43,7 +43,8 @@ settings menus) hook into the game through small glue functions.
 | `pc/src/input/` | DualShock 2 emulation (`pad.c`), bindings, third-person input, mouse in menus |
 | `pc/src/host/` | entry point (`host.c`), render loop, settings table and `recvx.ini`, native save files (`savestore.c`), F1/F2/F3/F9 overlay (Dear ImGui), logging, profilers, model catalogue |
 | `pc/src/net/` | co-op UDP, packet formats, port mapping, rendezvous client and protocol |
-| `pc/src/import/` | F9 imports from other games' discs (glTF export, `.cvxm` player models): [IMPORT_OUTBREAK.md](IMPORT_OUTBREAK.md), [IMPORT_UMBRELLA.md](IMPORT_UMBRELLA.md) (Wii RVZ: `rvz.c`, `uc.c`), [IMPORT_DARKSIDE.md](IMPORT_DARKSIDE.md) (the same engine: `dsc.c`, a table), [IMPORT_DREAMCAST.md](IMPORT_DREAMCAST.md) (Dreamcast CUE / GDI / CHD: `gdrom.c`, `dc.c`; models in the game's own format); languages from the European, Japanese and (Russian fan translation) US discs (`lang.c`): [LANGUAGES.md](LANGUAGES.md) |
+| `pc/src/import/` | F9 imports from other games' discs (glTF export, `.cvxm` player models): [IMPORT_OUTBREAK.md](IMPORT_OUTBREAK.md), [IMPORT_UMBRELLA.md](IMPORT_UMBRELLA.md) (Wii RVZ: `rvz.c`, `uc.c`), [IMPORT_DARKSIDE.md](IMPORT_DARKSIDE.md) (the same engine: `dsc.c`, a table), [IMPORT_DREAMCAST.md](IMPORT_DREAMCAST.md) (Dreamcast CUE / GDI / CHD: `gdrom.c`, `dc.c`; models in the game's own format); MAME CHD images (`chd.c`: the game's disc
+as a `.chd`, see [Disc images](#disc-images), and the importers' and the Dreamcast's); languages from the European, Japanese and (Russian fan translation) US discs (`lang.c`): [LANGUAGES.md](LANGUAGES.md) |
 | `pc/server/` | `recvx-server` and the `recvx-client` test tool |
 | `pc/tests/` | ctest programs |
 | `pc/tools/` | code generators (`asm2c.py`, `vsm2inc.py`), room and map tools, test and comparison scripts |
@@ -54,6 +55,52 @@ The decomp is compiled with flags that keep the PS2's arithmetic and layout assu
 `-fsigned-char`, `-fwrapv`, `-fno-strict-aliasing`, `-msse2 -mfpmath=sse -ffp-contract=off`
 (IEEE single precision, no FMA, PS2 operation order), `-ftrivial-auto-var-init=zero`, and on
 Windows `-mno-ms-bitfields`.
+
+### Disc images
+
+The player's disc image (SLUS-20184) is an ISO or a MAME CHD of one, read in place through `import/chd.h`:
+`pc_disc_open` gives a `FILE*` that `pc_disc_read` reads by byte offset either way (a CHD's `FILE*` is registered with
+its reader), `pc_disc_close` closes both. Everything that reads the disc goes through it: libcdvd (`ps2/cdvd.c`), the
+ADX streams and their mouth levels (`audio/audio.c`, on SDL's audio thread), the movie player (its thread), the
+teleport list and voice scans (`host/teleport.c`), the HD census (`gs/hdcensus.c`) and the language and Outbreak
+imports (`imp_read_at`). Each opener has its own reader (a hunk cache of 8 decoded hunks); readers of the same image
+share its decoded hunk map (1.4 MB for the US disc as a CD image, decoding it about 1 ms).
+
+* **CHD** version 5 (`chdman createdvd`: 2048-byte units, the codecs `lzma`, `zlib`, `huff`, `flac` and `zstd`;
+  `chdman createcd`, as most PS2 CHD sets are made: frames of a 2352-byte sector and 96 bytes of subcode, the codecs
+  `cdlz`, `cdzl`, `cdfl` and `cdzs`). A CD image's first track is the disc: `MODE1` (from an ISO; the user data at 0
+  of the frame), `MODE1_RAW` (16), `MODE2_RAW` (24, Redump's PS2 CDs), `MODE2_FORM1` (0), `MODE2` / `MODE2_FORM_MIX`
+  (8), its stored pregap (`PGTYPE:V...`) skipped. Refused: parent images, other versions, other codecs. The subcode
+  and a stripped sector's sync and ECC are not rebuilt (the user data is whole).
+* The decoders are ours (LZMA, deflate, MAME's Huffman, FLAC frames), zstd's is zstd's own (`zstd_dec`). Every input
+  is bounds-checked; ctest `chd` reads chdman's images of every codec (synthetic discs, `pc/tests/chd_samples.h`),
+  `chddisc_fuzz` mutates them under AddressSanitizer, `chd_disc` compares every sector of `RECVX_CHD` with `RECVX_ISO`.
+* Speed (Ryzen 7 9800X3D): decoded on the reading thread, the US disc as a CD image (75 % `cdlz`) reads at about
+  38 MB/s (x86_64), a sector of a hunk not in the cache 0.44 ms; as a DVD image (chdman's default codecs) 78 MB/s,
+  0.05 ms. A read of 64 sectors or more (a room's files) is split over 4 threads (`cdvd.c`, each part through a reader
+  of its own): the i686 game's slowest room change of the identity tour took 40 ms of game logic from the CD image,
+  29 ms from the DVD image, 19 ms from the ISO (one thread: 133 and 98 ms). Movies (their own thread) and ADX streams
+  (the audio thread) decode where they read; the language import reads a CHD about 9 times slower than an ISO (66 s).
+* Not read as a CHD: the BioRand generator (an external program: the menu says it needs an `.iso`).
+* **CHD to ISO** (`import/chd_iso.c`, the title's dialog `glue/chd_menu.c`): when the disc open is a CHD
+  (`cdvd_is_chd`), the title asks once per run (as the question about older imports; DON'T ASK AGAIN: ini
+  `chd_iso_noask`), and SETTINGS > GAMEPLAY "Convert Disc Image to ISO" (title only, not in co-op) sets
+  `g_chd_iso.request`, which the title menu turns into the conversion. `chd_iso_begin` runs `chd_to_iso` on a thread of
+  its own: the folder's free space first (`pc_disk_free`: statvfs, Windows GetDiskFreeSpaceEx; the ISO's size plus
+  16 MB), then 8 MB chunks, each decoded by up to 8 threads (logical cores minus 2, readers of their own) and written to
+  `<iso>.part` and hashed (XXH3); then the file is read back and every chunk's hash compared, flushed to the disk and
+  renamed to `<data folder>/disc/<chd name>.iso` (`pc_replace_file`; one of that name that is not the remembered ISO,
+  i.e. made from another CHD, stays: `<chd name> (2).iso`; a path too long for recvx.ini fails the conversion); a failure
+  or a cancel deletes the `.part`, and `chd_iso_sweep` (at startup and before a conversion) the `*.iso.part` a killed
+  run left (not one written within the last minute: another instance converting).
+  The US CD image: 1.88 GB in 9 s (i686, 14 threads). An ISO made is remembered in recvx.ini (`chd_iso_from = <size>
+  <mtime> <chd path>`, `chd_iso_to = <size> <iso path>`); at start (`host.c`, before the disc opens) a disc path that
+  is that CHD, with the same size and modification time (a content:// URI: the size), is replaced by the ISO while it
+  has its size (`g_chd_iso.active`: recvx.ini's `iso` keeps naming the CHD), so everything that reads
+  `g_config.iso_path` (the game, the imports, BioRand) reads the ISO. The data folder is the working directory
+  (`home_dir`: the program's folder, `RECOMPLAUNCHER_DATA`, Android's app folder), so nothing is written beside the
+  program under RecompLauncher. Test aid `RECVX_CHD_ASK`; ctest `chd` converts the synthetic discs (byte for byte;
+  cancelled: no file), `chd_iso_disc` converts `RECVX_CHD` and compares the result with `RECVX_ISO`.
 
 ## Data model and memory
 
@@ -84,7 +131,9 @@ Windows `-mno-ms-bitfields`.
   is the image's `.bss` and must end below `0x40000000`; `ps2/memory.c` checks this at start.
   Host allocations (SDL, OpenGL, caches) can live anywhere, and host data built into the executable
   can stay out of it too (our texts' table and the changelog: the Linux section `.trtab` at `0x40000000`,
-  Windows resources, which the check leaves out). The PC raises several PS2 budgets within this window
+  Windows resources, which the check leaves out). Host-only buffers belong on the heap, not in `.bss`: the
+  image's code grows with every feature and the window's end is the limit (the GS emulation's 4 MB scratch copy,
+  `gs_mem.c`, is allocated at its first use for that; i686 Linux had 11.7 KB left before it). The PC raises several PS2 budgets within this window
   (see [ENEMIES.md](ENEMIES.md) and [modding/ROOM_FORMAT.md](modding/ROOM_FORMAT.md#limits-and-budgets)).
 - String literals are writable (the game writes into them; the EE has no MMU protection).
 - File paths are UTF-8 everywhere (`pc_fopen` in `host/fileio.c` uses `_wfopen` on Windows; the
@@ -530,6 +579,15 @@ shows in-between images at the display rate:
   strips gets the static vertices copied in and stays one draw.
 - Replays load no CLUT, skip unchanged batch state, set uniforms only when they change, and
   same-value register writes do not end a batch (except inside a two-pass alpha-test batch).
+- A two-pass alpha-test batch (a fail mode that still writes) is drawn group by group (a group: the
+  strips between two same-value rewrites), the passing fragments and then the failing ones. Consecutive
+  groups share their two draws where no group's fail pass can land on a later group's pixels: the two
+  are apart on screen, or the earlier group cannot fail (its vertices' alpha and the smallest alpha of
+  the 8x8 texel blocks its texture coordinates reach, from an alpha map kept per decoded texture, pass
+  the test; a texture the HD pack replaces, a render target or a capture has no map, its groups keep
+  their own passes); a run without a group that can fail has no fail draw. The pipe corridor 9/10's pipes are
+  ~330 such groups of one atlas with a few clear texels: ~1,080 -> ~150 GL draws a frame
+  (`RECVX_BATCH_CENSUS` counts why batches end; `RECVX_AB` bit 256 turns this off).
 
 ### Presentation and frame rate limit
 
@@ -555,6 +613,29 @@ them). Not on Linux, where only nice -10 may be allowed and SDL's audio thread w
 rate limit (`fps_limit`: 30/60/90/120/144) caps presents per second below the display refresh
 (`render.c present_hz`); the game itself stays at 30.
 
+**Smoother Motion Rate and Adaptive Smoother Motion** (`interpolate_rate`, `interpolate_adaptive`; `render.c smo_*`).
+Each in-between image costs about as much GPU as an executed frame (perf catalogue: 2.4 ms at 2x, 9.4 ms at 4x with
+SMAA on the Ryzen iGPU), so at 120/144 Hz Smoother Motion made 4-5 of them per game frame. The renderer now makes a
+new image every k-th refresh (the image step) and shows the one before again on the refreshes between
+(`gs_gl.c gs_present_again`: the present shader's pass from the texture the last image was drawn from, and the
+overlay's last ImGui draw data, `overlay_render_again`: no replay, no new overlay frame). Swapping every refresh keeps
+every image on the display's own beat: each is shown for exactly k refreshes. (Skipping refreshes by time instead, as
+the Frame Rate Limit does, can land a swap a vblank early or late.) t counts the new images: stepped by them when
+hz / k is a whole multiple of 30, otherwise by time. A held image is not fenced for `gs_gpu_ready` (with it in the
+pair the check waited for the executed frame before it: a quarter of the in-between images refused at 120 Hz).
+- 60 FPS (the default; also for an ini without the key): k = round(refresh / 60). 60 and 75 Hz: 1 (as before);
+  90 Hz 2 (45 a second); 120 Hz 2 (60); 144 Hz 2 (72: as near the cap as 48, smoother, and even; a steady 60 on
+  144 Hz holds images for 2 and 3 refreshes in turn); 165 Hz 3 (55); 240 Hz 4 (60). Display Rate: k = 1.
+- Adaptive (off by default): k goes up by one after two seconds in a row in which `gs_gpu_ready` refused at least
+  10 % of the in-between images, and down again after 5 calm seconds when the GPU timestamps (`gs_gpu_times`: an
+  executed frame 30 times a second, the in-between images hz / k - 30 times, the other images the rest) say the
+  smaller step needs under 80 % of the GPU (without timer queries: after the calm seconds alone). A step down within
+  10 s of a step up doubles the calm seconds needed (up to 80, until the setting is turned off and on), so a GPU on the edge does not flip every few seconds.
+  Below 31 images a second (60 Hz: k = 2) no in-between images are made: each frame's own image, as Smoother Motion
+  off. Without adaptive, an overloaded GPU thins the in-between images out unevenly as before (`gs_gpu_ready`).
+- Not affected: frames without in-between images (cuts, menus without Smooth Menus, movies, Smoother Motion off) are
+  presented every refresh as before; `RECVX_INTERP_T` runs (identity_check) keep k = 1; a 60 Hz display is k = 1.
+
 The game reads the pad at the start of its frame and draws the frame at once, but
 `ps2_NaSystem.c Ps2SwapDBuff` hands it over (`PS2_swap`, `sceGsSwapDBuffDc` -> `stream_submit`)
 only after waiting for the second VBLANK since the last swap, as the PS2 did: a picture appeared a
@@ -578,7 +659,8 @@ the rest, so 6x on a 1280x960 window looked hardly smoother than 2x; now every t
 
 **Anti-aliasing** (`anti_aliasing`: Off, FXAA, SMAA; `gs/aa.c`) filters the 3D scene only, not the
 finished picture: text, menus and other 2D stay as drawn. It runs mid-frame on the scene's render
-target at internal resolution, before the picture is scaled to the window: the filters find the
+target at internal resolution (well above the window: at the window's, see below), before the
+picture is scaled to the window: the filters find the
 steps where they are one pixel wide (after bilinear enlarging they are soft ramps the edge
 detection misses or smears; after reducing they are partly blended already), and the result is
 then supersampled with the rest. Where it runs is found in the frame's GS stream
@@ -605,11 +687,40 @@ dumps include it. FXAA is our own implementation of the published FXAA 3.11 qual
 preset: threshold 0.05 for the dark rooms, 32 search steps, diagonals and corners), its area and
 search textures computed at start by a C port of SMAA's generator scripts (`gs/smaa_tables.h`,
 the 160x80 slice SMAA 1x reads; `ctest aa_tables` checks them against SMAA's own) instead of
-shipped as data. Off costs nothing (no stream scan, no pass). The cost grows with the internal
-resolution, not the window (Ryzen 9800X3D iGPU, main hall, GPU time per executed frame / in-between
-image): 2x +0.3 / +1.1 ms FXAA, +0.8 / +1.8 ms SMAA; 4x +3 / +2 ms, +6 / +5 ms; 6x +7 / +9 ms,
-+15 ms (in-between images then no longer fit). With an Internal Resolution well above the window
-the supersampled picture hardly needs it.
+shipped as data. Off costs nothing (no stream scan, no pass). At the target's resolution the cost
+grows with the internal resolution, not the window (Ryzen 9800X3D iGPU, main hall, GPU time per
+executed frame / in-between image): 2x +0.3 / +1.1 ms FXAA, +0.8 / +1.8 ms SMAA; 4x +3 / +2 ms,
++6 / +5 ms; 6x +7 / +9 ms, +15 ms (in-between images then no longer fit).
+
+**At window resolution.** With an Internal Resolution well above the window (from 3 target pixels
+per window pixel, 1.73 across and down: 3x and 4x on a 720p window, 4x on 1080p; `gs_gl.c
+AA_WIN_MIN`) the filters, Deband too, run on the picture as the window shows it, at the same split:
+`aa.c lo_fs` reduces the scene's display area to the window's pixels with the present pass's own
+taps, the filter runs on that as on a game drawn at the window's size, and `back_vs`/`back_fs`
+write the window pixels it changed back into the target, in place: one point per window pixel, the
+unchanged ones culled in the vertex shader, each changed one filling its target pixels with the
+filtered colour (rgb; alpha stays). The present pass averages those target pixels again, so the
+window shows the filtered window-resolution picture, while the target keeps its full resolution away
+from the edges and for the 2D drawn on top (text and menus stay as drawn, as before). FXAA runs there
+without its sub-pixel blend (0 instead of 0.75): at window resolution it softened thin texture lines
+a window pixel or two wide (planks, grates) that at 4x it never sees as edges. Why not on the
+finished picture: the 2D is drawn into the same target after the split. Cost (same iGPU, prison
+0/6, `RECVX_GPU_TIME=2`, GPU ms per executed frame / in-between image, before -> after): 720p 4x
+SMAA 6.8 / 6.3 -> 2.5 / 2.9, FXAA 3.6 / 4.6 -> 2.2 / 2.5, Deband 5.2 / 6.2 -> 3.0 / 3.9; 720p 3x SMAA
+4.0 / 4.9 -> 2.1 / 2.6, FXAA 2.2 / 2.6 -> 1.7 / 2.0, Deband 2.9 / 3.6 -> 2.5 / 3.1; 1080p 4x SMAA
+6.5 / 9.4 -> 3.8 / 4.6, FXAA 3.6 / 4.2 -> 3.0 / 3.5, Deband 5.1 / 6.7 -> 4.2 / 5.4; `perf_bench.py`
+quick suite, heavy config (4x, SMAA, Smoother Motion, HD pack, 720p): GPU per executed frame 16.5 ->
+10.9 ms, images shown +30 %. Below the
+threshold the reduction, the filter and the write-back cost as much as the filter at the target's
+resolution or more (720p 2x, 1.8 target pixels per window pixel: SMAA 1.9 -> 1.8, FXAA 1.3 -> 1.4,
+Deband 1.4 -> 1.8 ms; 3440x1440 4x: SMAA 8.6 / 5.6 -> 8.2 / 7.8-9.8), so it stays there. The look,
+measured against the same scenes drawn at 8x without anti-aliasing (`identity_check.sh` runs of the
+tour, fx and play scenarios, old against new): at 720p 4x 0.002-0.05 % of the pixels differ by more
+than 16 levels, the mean by 0.02-0.08 levels; SMAA's edges come out 2-3 % softer (mean gradient on
+the reference's edges), FXAA's within -6 to +1 %, Deband's the same (0.2 levels mean; its 4x4 tile
+of tap directions is now per window pixel, a slightly coarser grain that only a contrast stretch
+shows). Side by side at 6x zoom no difference is visible. A test aid forces the choice:
+`RECVX_AA_WIN=0` never, `1` whenever the picture is reduced.
 
 **Dithering** (`dithering`: Off, On, Deband) against colour banding, which a CRT hid on the PS2.
 Where the steps come from (measured in the graveyard 0/2, the prison yard 0/3, the lamp-lit room 1/3
@@ -646,7 +757,8 @@ graveyard 0/2, GPU time, another program loading the GPU at the same time, so th
 2-second samples): On's dither in the present pass +0.02 ms at 1080p, +0.1-0.4 ms at 4K; its
 3D-scene shaders below the noise (about 1 ms between samples). Deband per executed frame and
 in-between image: about +1 ms at 2x, +5 ms at 4x (the game-resolution copy and five reads per pixel;
-full-resolution taps cost 15-20 ms at 4x).
+full-resolution taps cost 15-20 ms at 4x); well above the window it runs at the window's resolution
+(see Anti-aliasing above: 4x on 720p 5.2 / 6.2 -> 3.0 / 3.9 ms).
 
 `glGetError` is read only every 64th executed frame (reading it after every flush made the
 render thread wait for the driver's GL thread).
@@ -685,7 +797,7 @@ shaders, and the desktop path compiles and runs exactly the shaders and calls it
   resolution is capped so that the widest target fits `GL_MAX_TEXTURE_SIZE` (ES 3.0 promises 2048,
   older Android GPUs have 4096: 4x widescreen would not fit).
 - Not used anywhere, so nothing to port: `glPolygonMode`, `GL_CLAMP_TO_BORDER`, 1D and rectangle
-  textures, `glMapBuffer` (`glMapBufferRange` only for ES's vertex stream), `glDrawBuffer`/`glReadBuffer`, `glCopyImageSubData`, dual-source blending,
+  textures, `glMapBuffer` (`glMapBufferRange` only to map ES's vertex stream once), `glDrawBuffer`/`glReadBuffer`, `glCopyImageSubData`, dual-source blending,
   `gl_FragDepth`, BGRA or `8_8_8_8_REV` readbacks, `glGetTexImage`, PBOs, integer textures. ES 3.0 has
   everything else the renderer uses: `glBlitFramebuffer` (colour and depth), `texelFetch`, sync
   objects, `DEPTH_COMPONENT32F`, `GL_R8`/`GL_RG8`, texture swizzle, `glInvalidateFramebuffer`.
@@ -706,17 +818,19 @@ shaders, and the desktop path compiles and runs exactly the shaders and calls it
   depth and stencil before the swap so they are not stored. A 16F target is 8 bytes a pixel: at 2x
   (1280 x 1024 for the 640-wide draw buffer, more with widescreen margins) 10.5 MB, twice an RGBA8
   one; with Smoother Motion each in-between image adds a few whole-target copies.
-- Per draw, nothing that may wait for the GPU (ES only, desktop GL unchanged): the vertex stream's
-  batches go in through `glMapBufferRange` with `GL_MAP_UNSYNCHRONIZED_BIT` (`gs_gl.c vbo_put`; the
-  part written is one no draw has used since the buffer was last orphaned), not `glBufferSubData`
-  into a buffer the GPU is still drawing from, which a driver may serve by waiting for the GPU or
-  copying the buffer; and `gs_flush` binds its target only when it is not bound already (a tiled
-  GPU's driver may end its render pass at a bind). Both once per batch: the title menu has ~250 a
-  frame, SETTINGS ~1,000 (each letter of the game's font loads its CLUT through a PSMT8 `TEX0` and
-  draws with PSMT4, two `TEX0` changes a letter). An Adreno 710 (Snapdragon 7s Gen 2) ran the title
-  at 6-12 game frames a second and SETTINGS at 1-2 at 1x, about 0.5-0.8 ms per batch by its log's frame
-  times (desktop GPUs and llvmpipe: microseconds); which of the two calls it was the next log's perf
-  lines say (`RECVX_PERF_LOG` or the ini's `perf_log`: these calls counted and timed per game frame).
+- Per draw, nothing that may wait for the GPU (ES only, desktop GL unchanged). The vertex stream: with
+  `GL_EXT_buffer_storage` (Adreno, Mali, Mesa, NVIDIA) it is mapped once for good (persistent, coherent) and each
+  batch is a `memcpy` into it (`gs_gl.c es_ring_take`): a ring of 4 sections, a fence put behind a section's draws
+  when the stream leaves it and waited for before it is written again (the GPU would have to be several frames
+  behind). Before, each batch was a `glBufferData` with its vertices (a fresh store; a mapped range per batch,
+  tried first, cost an Adreno 710 ~0.75 ms each): 200-430 a frame in the heavy rooms, 30-140 us each on the Adreno
+  (the driver waited for the GPU to rename the buffer: 12-48 ms of the render thread, 85-95 % of its GL time;
+  Mesa: < 1 ms in all). Without the extension (or `RECVX_GLES_NOEXT=GL_EXT_buffer_storage`) that fresh store per
+  batch is still the path; the log's `gl: OpenGL ES: vertex stream` line says which. And `gs_flush` binds its target
+  only when it is not bound already (a tiled GPU's driver may end its render pass at a bind). Both once per batch:
+  the title menu has ~250 a frame, SETTINGS ~1,000 (each letter of the game's font loads its CLUT through a PSMT8
+  `TEX0` and draws with PSMT4, two `TEX0` changes a letter). The perf log (`RECVX_PERF_LOG` or the ini's
+  `perf_log`) counts and times the calls that can wait (vertex uploads, fence waits, ...) per executed frame.
 - **A lost context** (Android may drop the GL context while the app is in the background; SDL then
   makes a new one current and sends `SDL_EVENT_RENDER_DEVICE_RESET`): `gs_gl_context_lost()` forgets
   every GL name without a GL call (the objects are gone, and the new context may already be current;
@@ -906,6 +1020,14 @@ village, collision. The render thread (GS emulation, replays: `r_exec`, `r_inter
     `sdMidiPlay` stops (`SdrBgmStop` of the previous port). When the ticks ran only at the next
     RPC, a sequence's first note was keyed on and stopped in the same instant and never sounded;
     short notes of other sequences were lost the same way.
+  - **Room ambience across a door**: a room that stops its background SE when a door starts
+    (`BGSeOff2`) fades it out over 60 VBLANKs (`Com_ExecRoomFadeOut`). On the PS2 the disc load
+    outlasted that fade; here the next room's sound pack is read before it ends, and the retail
+    `StopThePsgSound` (`CheckSpecialBank`, bank 3) stopped the still-sounding port with
+    `StopBackGroundSeEx`, which also cleared the BG SE the new room had just asked for: Chris's
+    airport rooms and the residence's front garden (by the passage's stairs) stayed silent.
+    `sdfunc.c PcStopFadingBgSe` stops such a fading port as the fade's end would and keeps the
+    request (`room_ambience_check`).
 - **Movies** (`movie/`, `pc/glue/movie_glue.c`): the disc's FMVs are PSS files (MPEG-2 program
   stream: MPEG-2 video, 320 pixels wide, progressive 29.97 fps, and 16-bit PCM in private
   stream 1), decoded by our own demuxer and MPEG-2 decoder (`pss.c`, `mpeg2.c`). The game's own
@@ -1106,7 +1228,16 @@ village, collision. The render thread (GS emulation, replays: `r_exec`, `r_inter
   game's own menus (`menu_glue.c pc_game_menu`: the status screen with the item box and files, the map,
   a message's choices) are their own mode: the stick, ✕, ○, CLOSE and F where taps work there (the menu
   mouse: taps are clicks, also with Gamepad Only on a touch screen, `menu_mouse_on`), else the whole pad
-  and CLOSE; ✕, ○ and CLOSE also while Auto hides the pad. CLOSE is a right click (the item grid closes,
+  and CLOSE; ✕, ○ and CLOSE also while Auto hides the pad. The screens the game reads with the d-pad and
+  nothing else (`touch_glue.c dpad_screen`: a terminal's keyboard `sp_evt.c` with `com_flg` 0x10, the
+  effects `bhEff133` dial, `134` crane, `137` monitor camera, `138` tanks, the Battle Game's select in
+  RM_5500 while `sp_flg` 0x4000000, the game over's Retry? question) are `TM_DPAD`: the stick, fixed, is a
+  d-pad (its 8-way direction past a third of the travel goes out as the virtual gamepad's d-pad buttons, no
+  axes, a quick tap held 70 ms as a button's: the game's own repeat), ✕ ○ □ △ and F; a tap elsewhere does
+  nothing. Before, they were play (the dial: a floating stick, only a drag turned it), a cutscene (the
+  monitor camera, the Battle Game's select; the crane's and the tanks' scripts set the cinema too: a tap
+  confirmed and skipped) or hidden (the keyboard: a tap only confirmed, typing the letter under the
+  cursor). CLOSE is a right click (the item grid closes,
   other states step back; without the menu mouse the key type's cancel bits). The layout: the default
   (`touch_layout`) keeps the stick and the face buttons above y 362 of the 2D screen and the face buttons
   in from the edge, clear of the HUD's corner (`overlay.cpp hud_draw`); the editor (`touch_edit_*`,
@@ -1284,11 +1415,14 @@ options: [ENEMIES.md](ENEMIES.md#enemy-options); bindings: [Binding ini format](
 | Window Size | `window_w`, `window_h` |
 | (no row) Windows borderless margin | `borderless_extra` (1; see Option details) |
 | VSync, Frame Rate Limit, Show Frame Rate | `vsync`, `fps_limit` (0 off, then 30, 60, 90, 120, 144), `show_fps` |
-| (no row, prototype) Auto's dynamic resolution | `dyn_res` (with `scale` 0: lowered while images go missing, `gs_gl.c drs_update`) |
+| Dynamic Resolution | `dyn_res` (with `scale` 0: lowered while images go missing, `gs_gl.c drs_update`; Android's first start: 1) |
+| (no row) the file is the game's own | `defaults_version` (1, written with every save: the first start's recommended settings never run again, `recommend.h`) |
 | Aspect Ratio, Internal Resolution | `aspect` (0 4:3, 1 stretch, 2 widescreen), `scale` (0 Auto, 1-8) |
 | Smoother Motion, Smooth Menus, Motion Trails | `interpolate`, `smooth_menus`, `frame_blend` (-1 Auto, 0 Off, 1 On) |
+| Smoother Motion Rate, Adaptive Smoother Motion | `interpolate_rate` (0 60 FPS, the default also without the key; 1 Display Rate), `interpolate_adaptive` (0 Off, the default; 1 On); see "Smoother Motion Rate and Adaptive" |
 | Cutscene Bars, Camera Vignette, Screen Effects | `cinema_bars`, `screen_filter`, `screen_effects` (0 Original, 1 Stretch, 2 Off) |
 | Movie Zoom, Fog Intensity | `movie_zoom`, `fog_intensity` (0-100) |
+| Item Glint | `item_glint` (0 Original, 1 Brighter: twice as often, faint ones at full strength; `pc/glue/itemmdl_glue.c itemmdl_glint`) |
 | Brightness, Contrast, Gamma | `brightness` (-50-50), `contrast` (50-150), `gamma` (tenths, 5-20) |
 | Hardware 3D Rendering, Texture Caching, Hide Edge Models | `native_3d`, `native_tex`, `model_cull` |
 | HD Textures, HD Font, HD Menus; (no row) pack folder | `hd_textures`, `hd_textures_font`, `hd_textures_ui`, `hd_textures_dir` |
@@ -1404,7 +1538,9 @@ What the options do in detail, beyond [USER_GUIDE.md](USER_GUIDE.md#settings):
   limit's 403/429 JSON, anything that is not a release list); then the same with our server
   (`RECVX_UPDATE_URL`, a plain HTTP GET with `User-Agent: recvx-enhanced-port/<version>`), whose
   answer is only a version: the title line shows it, nothing is offered. The log says which source
-  answered. Nothing is cached; Off sends nothing.
+  answered. Nothing is cached; Off sends nothing. Started by RecompLauncher (`RECOMPLAUNCHER=1`,
+  `update_launcher`; Android: the intent's extra of that name, `RecvxActivity`) nothing of this runs, not even the
+  start's clean-up of `recvx-update/`: the title and the locked setting say the launcher keeps the game up to date.
 - **Update install** (`pc/glue/update_menu.c`, `update_install`): Ask to Install, a newer release
   with an archive and not `update_skip` open a dialog once per run at the title menu (mode 30, as the
   BIORAND screen; not during a co-op session). INSTALL starts a thread: everything happens in
@@ -1422,6 +1558,16 @@ What the options do in detail, beyond [USER_GUIDE.md](USER_GUIDE.md#settings):
   RESTART NOW: `SDL_EVENT_QUIT`, and at quit `recvx.ini` is written and the executable started again
   with the same arguments in the starting directory.
   Test aids: [Environment variables](#environment-variables).
+- **BioRand update check** (`biorand.c` `biorand_auto_check` / `_offer` / `_skip`, the thread `biorand_dl.c`
+  `biorand_auto_start`): only where BioRand is used: GAME SETUP with Game Type BioRand (NEW GAME, EXTRA > BIORAND,
+  the co-op host's lobby; `setup_glue.c` `bio_auto`, START GAME), the legacy BIORAND screen's open. Once a run at
+  most, and only with the CLI installed, ini `biorand_check_time` (Unix seconds of the last answered check) a day old,
+  `update_check` not Off and no `RECVX_UPDATE_CHECK=0` (RecompLauncher does not stop it: the launcher does not manage
+  BioRand; Android: never). Its own thread (one API GET into the system's temporary folder, `brdl_temp_file`), so the
+  download/generate jobs never wait for it; errors are logged only, and only an answer sets `biorand_check_time`. A
+  nightly digest other than `biorand_cli_digest` and ini `biorand_skip` is offered once that run, where no other
+  dialog is up: GAME SETUP's flow 6 / the BIORAND screen's `A_AUTO` (YES = the verified install, LATER, SKIP THIS
+  VERSION = `biorand_skip`). Pure decisions `brdl_auto_due` / `brdl_auto_newer`: `test_biorand_dl`.
 - **Unlock With No Key** (F2): locks act as if you carried their key, without it entering your inventory;
   switching it counts at once, also in the current room. Examining a locked door, a card reader or
   the spot for an emblem, plate or jewel uses the key there as the item screen's Use would (or the
@@ -1637,7 +1783,8 @@ It needs the disc image and a GPU, so it is not a ctest.
 `pc/tools/identity_check.sh BIN_A BIN_B OUT [ISO]` runs scripted scenarios in both binaries (the new
 game's opening cutscene with its voices and music; layout_check's run in 0/6 with shots and zombies;
 the door from 0/6 to 0/7; the rain and fire of the courtyard 0/3 with a full-screen distortion; on request
-(`SCENARIOS`) also the opening movie played, the water room 1/13 (VU0 `WAVE`), a tour of rooms and
+(`SCENARIOS`) also the opening movie played, the water room 1/13 (VU0 `WAVE`), the pipe corridor 9/10 (`pipes`: its
+four cameras, alpha-tested blended pipes drawn in runs of groups), a tour of rooms and
 `spawn`, enemies of four types spawned in 0/6 across six room changes, whose room arrivals' texture
 entries and heap free are compared too) and compares three records per scenario: the frame stream's hash per game frame (`RECVX_STREAM_HASH`, all
 the render thread gets: events, pool, camera; mesh and strip tags by order of appearance, so it does
@@ -1778,8 +1925,8 @@ called by the game thread.
 
 | Option | Effect |
 |---|---|
-| `PATH.iso` (also `RECVX_ISO`, or the ISO dropped onto the exe) | the disc image; wins over `iso` in `recvx.ini` |
-| `--save-dir DIR` | where saves and `recvx.ini` go (default `save/` in the current directory if it exists, else next to the program) |
+| `PATH.iso`, `--game PATH.iso`, `--game=PATH.iso` (also `RECVX_ISO`, or the ISO dropped onto the exe) | the disc image; wins over `iso` in `recvx.ini` |
+| `--save-dir DIR` | where saves and `recvx.ini` go (default `save/` in the current directory if it exists, else next to the program; with `RECOMPLAUNCHER_DATA` set, RecompLauncher's data folder holds `save/`, `mods/` and the logs: USER_GUIDE.md "RecompLauncher") |
 | `--size WxH` | window size (default 1280x960) |
 | `--fullscreen` | start in fullscreen, of the kind chosen in Display Mode (borderless unless exclusive was chosen) |
 | `--borderless`, `--exclusive`, `--windowed` | start in that display mode |
@@ -1792,6 +1939,7 @@ called by the game thread.
 | `--dev` | developer tools: the object placer in the F2 window ([DEV_PLACEMENTS.md](DEV_PLACEMENTS.md)) and the cutscene log at the top left, F6 its window ([DEV_TOOLS.md](DEV_TOOLS.md)); nothing else changes (BioRand and the importers are shown without it) |
 | `--spoof-version V` | the running build counts as version V for the update check (as `RECVX_UPDATE_FAKE_VERSION`): the title shows it and a newer release is offered; the restart after an install drops it |
 | `--coop-host PORT`, `--coop-join HOST:PORT#CODE` or `ROOM`, `--coop-server ADDR`, `--coop-conn auto\|direct\|server`, `--coop-pw PASSWORD` | online co-op ([COOP.md](COOP.md#command-line)) |
+| `--hub [HOST:PORT]` | enter the co-op hub at the title (default: the Co-op Server's host on UDP 48400; [HUB.md](HUB.md) 5.1). M2's entry until MULTIPLAYER > HUB (M3) |
 | `--log[=FILE]` | copy all output to a log file (default `recvx.log`), with a backtrace on a crash |
 | `--profile[=FILE]`, `--profile-samples=FILE` | performance measurements ([Profiling and logging](#profiling-and-logging)) |
 | `--quiet` | less console output |
@@ -1816,7 +1964,16 @@ Command-line options override the saved settings for that run.
   threads each have an alternate signal stack (`crash_thread_init`), so a stack overflow is reported too.
 - `--profile[=file]` writes one CSV line per game frame: total frame time and exclusive time in
   game logic, VU0, VU1, GS emulation + GL submission, interpolation, presentation and idle wait.
-  F1 -> Performance shows the same live. The native VU0 programs (`CALCPOINT` single calls and
+  F1 -> Performance shows the same live. Appended columns (the CSV only): on Linux and Android the game's per-frame steps, wrapped
+  at link time (`pc/glue/game_prof.c`, `-Wl,--wrap`): `scene` (`bhMainSequence`; what its steps leave is the room's
+  and the player's draw), `enemy`, `player`, `effect`, `objitm`, `camera`, `cutchk`, `light`, `event` (AI and
+  scripts) and `d_enemy`, `d_eneobj`, `d_effect`, `d_objitm`, `d_water` (draws), each without the VU0/VU1/GIF time
+  inside it (`logic` is what they leave); then the last executed frame's render side (`r_draws`, GS-path
+  `r_sprites` and `r_prims`, native `r_tris`, `r_cpu_ms`, `gpu_ms`, `texup`, `texup_mb`, the last image's
+  `gpu_img_ms`, `images` presented since the previous game frame: GPU times and uploads need `RECVX_PERF_LOG`) and
+  the game's state (`room` file, fixed camera `cut`, `tps` camera, player position, running enemy slots and those
+  within 6 m, live effects, the room's lights, enemy objects). A per-room / per-camera catalogue is built from them
+  (benchmark: vsync off, `RECVX_DISPLAY_HZ=1000`). The native VU0 programs (`CALCPOINT` single calls and
   runs, `CALC_COLOR`, `CLIP_VIEW_VOLUME_ALL`, ...) are not timed separately (two clock reads cost
   as much as the program) and count as game logic; VU0 is the other microprograms.
 - `--profile-samples=file` (Linux, same as `RECVX_PROFILE=file`) samples each thread at 1 kHz of
@@ -1845,6 +2002,8 @@ and game frames for game-state aids, as noted. Co-op test aids (`RECVX_COOP_*`,
 | `RECVX_SHOW_OVERLAY=1` / `=2` / `=3` / `=4` / `=5` | open the F1 overlay / the cheats window (F2) / the co-op window / the import window (F9) / the `--dev` cutscene log (F6) at start |
 | `RECVX_IMPORT=outbreak2` / `=umbrella` / `=darkside` / `=dreamcast` / `=sles50306` / `=slus20184ru` / `=slpm65022`, `RECVX_IMPORT_ISO`, `RECVX_IMPORT_WHAT` | headless import, then exit ([IMPORT_OUTBREAK.md](IMPORT_OUTBREAK.md), [IMPORT_UMBRELLA.md](IMPORT_UMBRELLA.md), [IMPORT_DARKSIDE.md](IMPORT_DARKSIDE.md), [IMPORT_DREAMCAST.md](IMPORT_DREAMCAST.md), [LANGUAGES.md](LANGUAGES.md)); `RECVX_IMPORT_MESHES=1`: per Umbrella / Darkside Chronicles model `<KEY>.meshes.txt` (what became of each object) |
 | `RECVX_EXIT_FRAME=n` | exit at presented frame n |
+| `RECVX_DETECT=1` / `=0` | the first start's recommended settings ([DEV_TOOLS.md](DEV_TOOLS.md#in-game-benchmark-and-recommended-settings)) also in a test run (offscreen or dummy video driver, `RECVX_INPUT`: skipped there) / never |
+| `RECVX_BENCH=1` / `=2` / `=3` / `=4`, `RECVX_BENCH_ROOMS=n` | the in-game benchmark at the first title menu without its question (2: exit after its result); 3 Recommended Settings' screen there, 4 the benchmark's question; only its first n rooms |
 | `RECVX_TEST_CRASH=stack\|null[:n]` | crash the game thread at frame hand-off n (default 100) with a stack overflow or a null write (the crash report) |
 | `RECVX_WATCHDOG=sec` | Linux: print a backtrace after sec seconds and exit |
 | `RECVX_SPR_FORCE=any` / `=address` | the scratchpad not at `0x70000000`: where a taken one would go / exactly there (stops if the address breaks a rule or is taken) |
@@ -1853,8 +2012,8 @@ and game frames for game-state aids, as noted. Co-op test aids (`RECVX_COOP_*`,
 | `RECVX_SKIP_MOVIES=1` | movies end after 30 game frames without decoding (repeatable test runs) |
 | `RECVX_SKIP_CINE=n` | skip every cutscene after n game frames, as its skip button |
 | `RECVX_MOVIE=n` | play `MV_n.PSS` in place of every movie (e.g. the intro at start-up with `skip_intro = 0`) |
-| `RECVX_UPDATE_CHECK=0` | no update check (no network) and the title's newest version reads "off", as with the setting Off; the headless scripts (`layout_check.sh`, `room_test.sh`, `compare_native.sh`) set it |
-| `RECVX_UPDATE_FAKE=v0.7.0` | the title shows this as the newest version, without asking anyone (screenshots) |
+| `RECVX_UPDATE_CHECK=0` | no update check (no network; nor BioRand's automatic check) and the title's newest version reads "off", as with the setting Off; the headless scripts (`layout_check.sh`, `room_test.sh`, `compare_native.sh`) set it |
+| `RECVX_UPDATE_FAKE=v0.7.0` | the title shows this as the newest version, without asking anyone (screenshots; not with `RECVX_UPDATE_CHECK=0` or under RecompLauncher) |
 | `RECVX_UPDATE_FAKE_VERSION=v0.7.0` | the running build counts as this version (the update dialog against real or test releases) |
 | `RECVX_UPDATE_GITHUB_TEST=url` | GitHub's release list from here instead (`RECVX_UPDATE_GITHUB`); a `file:///…` JSON also allows `file://` archives (Linux, curl): a made-up release for the whole install, a missing file for GitHub failing (then the server), a `{"message":…}` file for the rate limit |
 | `RECVX_UPDATE_URL_TEST=http://host[:port]/path` | ask this server instead of the built-in one (`RECVX_UPDATE_URL` in `pc/src/net/update.h`): unreachable servers and junk answers |
@@ -1868,7 +2027,9 @@ and game frames for game-state aids, as noted. Co-op test aids (`RECVX_COOP_*`,
 | `RECVX_VPAD="f:input+input,..."`, `RECVX_VPAD_TYPE=xbox\|ps5\|switch\|generic`, `RECVX_VPAD_RUMBLE=0` | a virtual SDL gamepad holding inputs (ini spelling) from frame f; `axis=value` holds an axis at -1..1 (`leftx=0.5+lefty=-0.5`: the left stick half up-right); `unplug` / `plug` disconnect and reconnect it (hotplug); `RECVX_VPAD_RUMBLE=0`: a gamepad without motors |
 | `RECVX_MENU_MOUSE="f:x:y[:act],..."` | scripted mouse in menus (window pixels; act `l`/`r` click, `L`/`U` left down/up, `w`/`s` wheel) |
 | `RECVX_TPS_MOUSE="frame:dx:dy,..."` | scripted third-person mouse motion |
+| `RECVX_TPS_STICKS="frame:lx:ly:rx:ry,..."` | the gamepad's sticks in third person (-1..1, y up) from that presented frame, read on the game thread (reproducible, unlike `RECVX_VPAD`'s axes); needs a gamepad (`RECVX_VPAD="1:leftx=0"`) |
 | `RECVX_IMPORT_ASK=0\|1` | the title's question about older imports ([Import versions](#import-versions)): 0 never, 1 also in a scripted run (`RECVX_INPUT` skips it otherwise) |
+| `RECVX_CHD_ASK=0\|1` | the title's question about converting a CHD disc image to an ISO ([Disc images](#disc-images)): 0 never, 1 also in a scripted run (`RECVX_INPUT` skips it otherwise) |
 | `RECVX_UNFOCUS="f:1,f:0"` | hide the window at frame f (focus loss), `0` shows it again |
 | `RECVX_TOUCH_SIM=1`, `RECVX_TOUCH_SCRIPT="f:down:id:x:y,f:move:id:x:y,f:up:id,..."` | the Android touch controls on the desktop (and their settings rows); the script sends finger events at presented frames (x, y 0..1 of the window), with SDL's mouse twin for the first finger; `touch:` log lines say what the pad did (controls, stick, twins, taps, vibration) |
 
@@ -1879,7 +2040,8 @@ and game frames for game-state aids, as noted. Co-op test aids (`RECVX_COOP_*`,
 | `RECVX_TELEPORT="f:stg:rom:pos[:case],..."` | teleport at game frame f (into that room case; else ours as it is) |
 | `RECVX_TP_NAME="f:entry:room name,..."` | the teleport lists' room of that name (as the menus show it, e.g. `60:1:Prison: Obs. R`), then their Teleport; frames as `RECVX_TELEPORT`. `RECVX_TP_LIST=1` logs every listed room with its entries (`pc/src/host/teleport.c`) |
 | `RECVX_PLAYER=n`, `RECVX_PLAYER=n:k` | the first (the k-th) teleport switches the played character to `ply_id` n (as the script op `bhPlayerChangeSet`) |
-| `RECVX_WARP="stg:rom:f:x:z:angle,..."` | move the player to x/z f frames after entering that room |
+| `RECVX_WARP="stg:rom:f:x:z:angle[:y:floor],..."` | move the player to x/z f frames after entering that room; with y and floor also to that height and floor number (`flr_no`: a camera area on another floor) |
+| `RECVX_HUB_ROOM=1` | serve the co-op hub's room RM_1900 (made from the disc's RM_5820 when the game first asks for it; [HUB.md](HUB.md#6-the-hub-room)) outside the hub mode, so a teleport `1:1:90:0` (entries 0..4, RM_5820's) reaches it; its terminal and locker log their use (`hub:`) |
 | `RECVX_EQUIP="f:item:count[;f:item:count]"` | equip a weapon at game frame f (again later after `;`), once the player is in play with the weapon down (as the inventory) |
 | `RECVX_BAG="f:eq:item:count,item:count,..."` | at game frame f, the bag from slot 2 on as given and the equipped slot `eq` (after `RECVX_EQUIP` put the weapon in the hand: e.g. the manual glitch's manual, card, bow gun, arrows); after a `;` another `f:eq:...` bag later; `pN` for f: presented frame N (the first game frame after it: one bag per inventory screen) |
 | `RECVX_DROP="f:slot,..."` | at game frame f, the F2 inventory's X on that slot (`CHEAT_DROP`; slot 2 = the first bag slot): the item removed, the weapon in hand put away first |
@@ -1903,10 +2065,26 @@ and game frames for game-state aids, as noted. Co-op test aids (`RECVX_COOP_*`,
 | `RECVX_SPAWN_SURVEY="stg:rom,..."`, `RECVX_SPAWN_SURVEY_ALL=1` | try every spawner entry in each room, log results and budgets, exit |
 | `RECVX_ENEMY_EXTRA=0..8`, `RECVX_ENEMY_PLACE=0/1`, `RECVX_ENEMY_RANDOM=0/1`, `RECVX_ENEMY_SEED=n`, `RECVX_ENEMY_VARIETY=0/1/2`, `RECVX_ENEMY_EVENTS=0/1`, `RECVX_ENEMY_TYPES=0..8`, `RECVX_ENEMY_RATES="1:5 4:4 ... v1:1"` | enemy options over the settings |
 | `RECVX_CAST=0\|1[:all\|:custom][:random][:imports]`, `RECVX_CAST_TRACE=1` | the cutscene cast's options over the settings; log the game's state at each room load, each change between cutscene and gameplay, the hand pieces and head parts hidden, and the cast's faces ([ACTORS.md](ACTORS.md) "Cutscene cast") |
+| `RECVX_HANDS_CHECK=1` | at each draw of a model in place of the player, the cutscene double or a cast record, logs every hand piece of the original's drawn in the same frame on a hand the model has of its own (`hands: ... drawn with the original's hand piece`) and once per room and model what it looked at (`hands: ... checked`); `pc/tools/hands_check.sh` ([ACTORS.md](ACTORS.md) "Cutscene cast") |
 | `RECVX_CAST_PARTS=0`, `RECVX_FEET_TRACE=1` | the head parts (Claire's ponytail) kept on a cast record or cutscene double drawn as another model; every 15 ticks each display model's lowest ankle or toe and its source's ([ACTORS.md](ACTORS.md) "Retargeting") |
 | `RECVX_TEST_EVENT="f:level:ev,..."` | start the room script's event ev at that task level at game frame f, as its `EvtOn` (a cutscene without walking to its trigger; entries of one frame start together) |
 | `RECVX_ENEMY_KILL=n[:r\|:x]` | from n game frames into each room, the room's enemies (`:r` only its records, `:x` only its extra enemies) take heavy hits until they die; logs the living ones and deaths ([ENEMIES.md](ENEMIES.md#tools)) |
 | `RECVX_HEADSHOT=n` | n game frames into each room, every walking zombie takes one head hit that bursts its head; logs its head state ([ENEMIES.md](ENEMIES.md#head-blow-offs)) |
+| `RECVX_HUB_FAKE=n` | the hub test aid: n fake players (at most 32, throwaway identities) join the same hub as the game when it connects to it and walk circles from the spawn points, wearing a spread of looks in turn (Claire, the player looks, a catalogue entry, an import nobody has) ([HUB.md](HUB.md) 7.1; `pc/src/net/hub_client.c` `hub_fake_start`) |
+| `RECVX_HUB_FAKE_ACT="ms:what,..."` | what the fake players do besides walking, ms after they started (M3's screens): `pubN` (the first N list a game each, their setups spread over the enumerations), `invite` / `inviteK` (fake 01 / fake K invites the game's player), `unpub` (`hub_client.c fake_act`) |
+| `RECVX_HUB_FAKE_ANSWER=accept\|decline` | how the fake players answer the game player's invites (unset: they let them time out) |
+| `RECVX_HUB_FAKE_STILL=1` | the fake players stand on their spawn points (a ghost to face: the ghost's menu) |
+| `RECVX_HUB=host[:port]` | as `--hub host:port`: the title starts the co-op hub's game at once, connected to that hub (tests: a local `recvx-hub` under `unshare -rn`; [HUB.md](HUB.md) 5.1) |
+| `RECVX_HUB_TEST=1` | a test run in the hub: the test aids of `cheat_glue.c` (`RECVX_TELEPORT`, `RECVX_WARP`, `RECVX_EQUIP`, ...) act there (a player's hub ignores them), and `RECVX_HUB_TRY` / `RECVX_HUB_LEAVE` work; "test: hub state" lines every 30 hub frames, "test: hub ghosts" every 5 s ([HUB.md](HUB.md) 5.2b) |
+| `RECVX_HUB_STATE=1` | the "test: hub state" lines alone, without the test aids (`hub_sandbox_check.sh`: the aids are inert) |
+| `RECVX_HUB_CYCLE=F` | (with `RECVX_HUB_TEST`) leave the hub at hub frame F for a plain new game, go back to the title F frames into it (as its game over does), which brings us into the hub again; over and over (stress: many hub entries and exits in one run, `hub_ghost_free` and the room each time) |
+| `RECVX_HUB_TRY="f:what,..."` | (with `RECVX_HUB_TEST`) at hub frame f do what a tool or the game would: `give`, `spawn`, `teleport`, `save`, `box`, `load` (the F2 window's requests), `noclip`, `unlock` (its switches), `f2`, `f3` (the windows), `hurt`, `poison`, `dead`, `map`, `status`, `typewriter`, `computer`; the sandbox must refuse each (`pc/tools/hub_sandbox_check.sh`) |
+| `RECVX_HUB_LEAVE="f:title\|game"` | (with `RECVX_HUB_TEST`) leave the hub at hub frame f: for the title, or for a plain new game as if the hub's lobby had started it (`hub_return`: its end comes back into the hub) |
+| `RECVX_HUB_DO="f:what,..."` | (with `RECVX_HUB_TEST`) at hub frame f do what a player does on the terminal: `ask` (ASK TO JOIN the first listed game of a real player, YES), `invite` (INVITE the first real player of the hall), `create` / `createpub` (CREATE GAME, Listing Private / Public: the game opens, we stay in the hub), `uncreate` (CANCEL GAME), `lobby` / `lobbypub` (OPEN LOBBY: the lobby at once), `cancel` (our request), `terminal` / `locker` (the HUB TERMINAL or the locker opened, as their button and prop do) (`pc/tools/hub_check.sh`) |
+| `RECVX_HUB_MENU=F` | (with `RECVX_HUB_TEST`) the hub's screens (terminal, locker) close F frames after they opened, unless a dialog is up (`hub_check.sh` cases N, B in the terminal or the locker while invites come) |
+| `RECVX_HUB_ANSWER=accept\|decline\|mute\|none[:ms]` | (with `RECVX_HUB_TEST`) answer every incoming join request or invite ms (default 2000) after it came, in the hub and in the host's lobby; `none`: let it time out |
+| `RECVX_HUB_HOLD=ms` | (with `RECVX_HUB_TEST`) the hub holds a received handoff that long before it leaves for the join (a re-handoff can arrive meanwhile: `hub_check.sh` case R) |
+| `RECVX_HUB_LOBBY="what:F"` | (with `RECVX_HUB_TEST`) the new lobby: `start:F` the host starts F frames after a partner came in, `solo:F` F frames after the lobby opened, `close:F` CLOSE LOBBY F frames after it opened, `pw:F` a room password typed F frames after it opened, `leave:F` a guest's LEAVE F frames after it was in |
 | `RECVX_SHOVE_TRACE=1` | "Break Free Pushes Enemies": logs our player's grabs (frames since the last break free), the grabber's release, the push ("broke free"), the player standing again ("player free"), and the enemies within 60 units every 5 frames for 150 frames after a break free ([ENEMIES.md](ENEMIES.md#breaking-free)) |
 | `RECVX_ENEMY_FLOORS=n` | n game frames into each room, logs every enemy with its floor and the ground under it ([ENEMIES.md](ENEMIES.md#tools)) |
 | `RECVX_ENEMY_TRACE=dist` | one line per step of every enemy within dist units of a player |
@@ -1931,10 +2109,11 @@ and game frames for game-state aids, as noted. Co-op test aids (`RECVX_COOP_*`,
 | `RECVX_INTERP_T=t` | the first refresh after each game frame shows the in-between image at t (comparable dumps) |
 | `RECVX_INTERP_STATS=1` | per-frame interpolation matching statistics |
 | `RECVX_AA_TRACE=1` | with Anti-Aliasing on: per executed frame where the filter runs (`stream.c aa_split`), or why not, and how many 3D draws came after the first 2D |
+| `RECVX_AA_WIN=0\|1` | Anti-Aliasing and Deband never (0) / whenever the picture is reduced (1) at the window's resolution; default from 3 target pixels per window pixel on (`gs_gl.c gs_scene_aa`) |
 | `RECVX_REPLAY_CHECK=1` (or `=n`), `RECVX_REPLAY_CHECK_DIR=dir` | replay each interpolated frame at t = 1, which must reproduce it; log and save differing frames |
 | `RECVX_REPLAY_RTSTART=0` | in-between images start from the executed frame's display image (old behaviour) |
-| `RECVX_DISPLAY_HZ=n` | assume an n Hz display (e.g. 1000 with vsync off: present as fast as possible) |
-| `RECVX_TRACE_PRESENT=file` | one line per present: frame, t, start time, swap duration, executed frames so far; every 300 presents a `#` line: images, refreshes skipped (next frame queued, GPU behind), the frame's own image instead, time in the GPU check |
+| `RECVX_DISPLAY_HZ=n` | assume an n Hz display (e.g. 1000 with vsync off: present as fast as possible; 120 or 144 with vsync on: Smoother Motion Rate's and Adaptive's pacing headless, on the time grid) |
+| `RECVX_TRACE_PRESENT=file` | one line per present: frame, t (-1: the image before held for a refresh, Smoother Motion Rate), start time, swap duration, executed frames so far; every 300 presents a `#` line: images, held, refreshes skipped (next frame queued, GPU behind), the frame's own image instead, time in the GPU check, the image step |
 | `RECVX_TEST_GPU=exec:replay` | a slow-GPU model for the pacing: `gs_gpu_ready` asks a virtual GPU that takes exec ms per executed frame and replay ms per in-between image |
 | `RECVX_PACE_FALLBACK=0`, `RECVX_PACE_GAP=n` | no own image of a frame for a GPU behind (by time); game-frame periods without an image before a frame whose successor is already waiting shows its own (default 1.5, 0 always) |
 | `RECVX_THREAD_PRIO=0` | Windows: game and render threads at normal priority |
@@ -1943,7 +2122,8 @@ and game frames for game-state aids, as noted. Co-op test aids (`RECVX_COOP_*`,
 | `RECVX_GLES_NOEXT=GL_EXT_...,...` | OpenGL ES: these extensions count as missing, to run the fallbacks on a GPU that has them (clip distances, S3TC/BPTC, timer queries) |
 | `RECVX_TEST_CONTEXT_LOSS=n` | every n executed frames the GL context is destroyed and a new one made, then `gs_gl_context_lost` / `_restored` (Android's lost context) |
 | `RECVX_ZROW_CHECK=1` (or `=2`) | before each whole-target clear and after a replay puts back a reload, read back the rows a target's (and its depth's) `zrow` say are 0 and log any that is not (`zrow: ... not 0`). `=2` also reloads the draw target from GS memory at the draw after each executed frame's whole-target clear (other pictures), so replays go through clear, reload put back, clear: `RECVX_ZROW_CHECK=2 MODES=enhanced pc/tools/layout_check.sh build/pc/recvx build/pc/recvx scratch/zrow` and `grep -c 'zrow: ' scratch/zrow/*/log.txt` must find none |
-| `RECVX_AB=mask` | with `RECVX_GPU_TIME`: the optimizations in mask (1 clear, 8 whole-target clear, 16 capture pool, 128 two-pass groups apart on screen in shared draws) off in every other 2-second interval (`gputime: ab 0/1`) |
+| `RECVX_AB=mask` | with `RECVX_GPU_TIME`: the optimizations in mask (1 clear, 8 whole-target clear, 16 capture pool, 128 two-pass groups apart on screen in shared draws, 256 two-pass groups whose texels all pass the alpha test in shared draws) off in every other 2-second interval (`gputime: ab 0/1`) |
+| `RECVX_BATCH_CENSUS=n` | why the executed frames' batches (GL draw state runs) end: one `batches:` line per scene (stage, room, camera cut) every n executed frames and at a cut change, per frame the batches (native 3D among them), GL draws, the batches drawn in alpha-test passes and their draws, triangles, distinct draw states (texture epoch left out: the fewest batches any reordering could reach), then each reason's batches (native 3D in brackets), most first: a draw-state register written with a new value (`TEST_1`, `ALPHA_2`, `FRAME_2`, ...), the next primitive's state (`tex` texture address/format/size, `tex-func`, `tex0-clut`, `prim-bits`, `prim-type`, `xyoffset`, `epoch`, `full`), `texbind` / `texbind-same` (a native texture bound to a slot; the slot held it already), `clut-change`, `clut-slot`, `upload`, `readback`, `scene` (AA, scene start), `movie`, `frame-end`. Off: a test per flush and draw |
 | `RECVX_MOVIE_TRACE=file` | one line per game frame of a movie: time, vblanks, frame shown, game-thread time, sound position and queue, sound minus picture (ms); at the end decode times and frames shown before they were decoded; when the movie opens, starts and ends a `#` line with its sound (open, rate, seconds queued, paused, gain, RMS at that gain) and the room's (BGM, background SE, playing MIDI ports) |
 | `RECVX_PERF_LOG=s` | every s seconds (also `perf_log = s` in `recvx.ini`; off by default, the census's wrappers and the GPU timestamps only then) two `perf:` lines: game frames and shown images a second, the game thread's wait for the render thread (`blocked`, a frame in flight or a download) and how late its vblank sleeps woke, the render thread's ms per executed frame, per image and in the swap, its event handling, the GPU's ms (timestamps), the internal resolution; then per executed frame the GL calls that can wait for the GPU, copy or compile (draws, vertex uploads, texture uploads, framebuffer binds and rebinds of the bound one, blits, clears, readbacks, fence waits, glFinish, glGetError, compiles): count, ms, MB, worst call (`gl_loader.h` census) |
 | `RECVX_GL_DEBUG=1` | (also `gl_debug = 1` in `recvx.ini`; off by default) a debug context, and the driver's KHR_debug messages in the log as `gl debug:` lines with the time and game frame: errors, performance warnings (e.g. a shader recompiled for a new GL state, which some drivers report), portability and other remarks; `2` also the notifications; at most 2000 lines (`gs_gl.c` `gl_debug_setup`) |
@@ -1958,6 +2138,7 @@ and game frames for game-state aids, as noted. Co-op test aids (`RECVX_COOP_*`,
 | `RECVX_VU_AVX=0` | the CALCPOINT run kernel in SSE2 instead of AVX |
 | `RECVX_DUMP_CALCPOINT=n`, `RECVX_DUMP_VU1=n` | dump VU0/VU1 state at the n-th call |
 | `RECVX_EFF_TRACE=1` | log live effects each frame |
+| `RECVX_TPS=0/1` | third person off / on for the run, as `--third-person` (Android: the debug app's `recvx_env`) |
 | `RECVX_TPS_TRACE=1/2`, `RECVX_TPS_AIM_AT=f`, `RECVX_TPS_ORBIT=deg`, `RECVX_ATMOS_TRACE=1` | third person: log free aim (`=2`: aim at the locked enemy, `f` along its hit capsule); turn the view about the player; log light and fog ([THIRDPERSON.md](THIRDPERSON.md)) |
 
 ### Other traces
@@ -1975,7 +2156,10 @@ and game frames for game-state aids, as noted. Co-op test aids (`RECVX_COOP_*`,
 | `RECVX_MOUSE_TRACE=1` | who has the mouse, on each change: captured (third person), OS cursor shown, a menu screen up, the player in control, overlay, focus |
 | `RECVX_ITEM_TRACE=1` | the bag (equipped slot, lighter slot, slots), the item box's first 16 entries (`sys->itm[64]`) and the metal detector's security boxes (`sys->itm[192]`, `[224]`) whenever a word changes, with the box screen's cursors, by presented frame; in 0/9 also the detector's floor zone (`sys->flr_idx`), its "metal carried" flag (`rm_flg` bit 2) and whether it went off (`ev_flg` bit 53) |
 | `RECVX_PROFILE=file` | sampling profiler (as `--profile-samples`) |
+| `RECVX_PROFILE_CSV=file` | the per-frame CSV, as `--profile=file` (Android: through the debug app's `recvx_env` intent extra, [ANDROID.md](ANDROID.md)) |
+| `RECVX_BIG_CORES=0` | Android: the game thread is not kept on the faster cores (`android.c android_big_cores`; the debug app's `recvx_env`) |
 | `RECVX_CPUTIME=1` | with `--profile`: each category's thread CPU time (`*_cpu_ms` columns) besides its wall time |
+| `--profile` + `RECVX_PERF_LOG=s` | the CSV's appended columns ([Profiling and logging](#profiling-and-logging)): the game's steps (Linux), the render side with GPU times and texture uploads, the room, camera cut, enemies and effects per game frame |
 
 ## Tools
 

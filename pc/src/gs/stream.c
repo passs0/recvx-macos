@@ -711,6 +711,7 @@ void stream_exec(Frame* f)
     f->nep = 0;
     te.dirty = te.hard = 0; te_key();
     hdpack_frame(f->fade, f->covered, (int)(f->scene >> 32));   /* (pc_frame_view: stage << 8 | room) */
+    gs_census_scene = f->scene;   /* (RECVX_BATCH_CENSUS) */
     gs_post_frame(f->menu);
     gs_light_sets(f->lset, f->nlset);
     gs_fog_sets(f->fset, f->nfset, f->fx);
@@ -835,6 +836,7 @@ void stream_exec(Frame* f)
         }
     }
     if (f->aa_ev == f->nev) gs_scene_aa(f->aa_fbp, f->aa_fbw);
+    gs_why = GS_WHY_END;
     gs_flush();
 }
 
