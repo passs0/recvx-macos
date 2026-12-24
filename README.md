@@ -2,7 +2,7 @@
   <img src="pc/tools/macos/icon_mac.png" width="160" height="160" alt="Resident Evil Code: Veronica X Cover" />
 </p>
 
-<h1 align="center">RECVX-macOS</h1>
+<h1 align="center">recvx-macos</h1>
 
 <p align="center">
   Native macOS port of <em>Resident Evil Code: Veronica X</em> (PS2) with RECVX Builder, high-res rendering, modern cameras, randomizers, and online co-op.
@@ -32,7 +32,7 @@ Provide your own legally dumped PS2 disc image of *Resident Evil Code: Veronica 
 Requires macOS 14.0+ (Apple Silicon or Intel, OpenGL 3.3+), Xcode Command Line Tools (`xcode-select --install`), plus CMake and Ninja (`brew install cmake ninja`, or installable inside RECVX Builder):
 
 ```zsh
-git clone --recursive https://github.com/passs0/RECVX-macOS.git && cd RECVX-macOS
+git clone --recursive https://github.com/passs0/recvx-macos.git && cd recvx-macos
 ./MakeRecvxApp.command
 ```
 
